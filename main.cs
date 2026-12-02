@@ -1906,7 +1906,7 @@ public class CPHInline
       <!-- TAB 1: MENÜS & STRUKTUR -->
       <Grid x:Name=""TabPanel0"" Visibility=""Visible"">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width=""380""/>
+          <ColumnDefinition Width=""410""/>
           <ColumnDefinition Width=""16""/>
           <ColumnDefinition Width=""*""/>
         </Grid.ColumnDefinitions>
@@ -1914,21 +1914,38 @@ public class CPHInline
         <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
           <DockPanel LastChildFill=""True"">
             <StackPanel DockPanel.Dock=""Top"">
-              <TextBlock Text=""🏠 HAUPTMENÜ &amp; OPTIONEN"" Style=""{StaticResource CardTitleStyle}""/>
-              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+              <DockPanel Margin=""0,0,0,6"">
+                <TextBlock Text=""🏠 HAUPTMENÜ &amp; OPTIONEN"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
+                <Button x:Name=""BtnRefreshRewards"" DockPanel.Dock=""Right"" Content=""🔄 Rewards laden"" Style=""{StaticResource PrimaryButton}"" Padding=""8,3"" HorizontalAlignment=""Right""/>
+              </DockPanel>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,8""/>
               <CheckBox x:Name=""ChkEnabled"" Content=""Reward-Menü-Controller aktivieren"" Margin=""0,0,0,8""/>
+
               <TextBlock Text=""Hauptmenü-Gruppen (kommagetrennt)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
+              <Grid Margin=""0,0,0,4"">
+                <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""6""/><ColumnDefinition Width=""Auto""/></Grid.ColumnDefinitions>
+                <ComboBox x:Name=""CmbPickMainGroup"" Grid.Column=""0"" Style=""{StaticResource DarkComboBox}""/>
+                <Button x:Name=""BtnAddMainGroup"" Grid.Column=""2"" Content=""+ Gruppe"" Style=""{StaticResource DarkButton}"" Padding=""8,4""/>
+              </Grid>
               <TextBox x:Name=""TxtMainGroups"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
+
               <TextBlock Text=""Zusätzliche Haupt-Titel (optional)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
               <TextBox x:Name=""TxtMainTitles"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
-              <TextBlock Text=""Zurück-Button Reward-Titel"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
-              <TextBox x:Name=""TxtBackTitle"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
-              <CheckBox x:Name=""ChkOnlyOwned"" Content=""Nur Streamer.bot-Rewards (IsOurs) schalten"" Margin=""0,0,0,6""/>
-              <CheckBox x:Name=""ChkOnlyKnown"" Content=""Unbekannte/fremde Rewards unberührt lassen"" Margin=""0,0,0,6""/>
-              <CheckBox x:Name=""ChkNotifySwitch"" Content=""Menüwechsel im Twitch-Chat melden"" Margin=""0,0,0,6""/>
-              <CheckBox x:Name=""ChkAutoRefund"" Content=""Navigations-Rewards (Menü/Zurück) erstatten"" Margin=""0,0,0,10""/>
 
-              <DockPanel Margin=""0,4,0,6"">
+              <TextBlock Text=""Zurück-Button Reward-Titel"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
+              <Grid Margin=""0,0,0,4"">
+                <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""6""/><ColumnDefinition Width=""Auto""/></Grid.ColumnDefinitions>
+                <ComboBox x:Name=""CmbPickBackReward"" Grid.Column=""0"" Style=""{StaticResource DarkComboBox}""/>
+                <Button x:Name=""BtnSetBackReward"" Grid.Column=""2"" Content=""Übernehmen"" Style=""{StaticResource DarkButton}"" Padding=""8,4""/>
+              </Grid>
+              <TextBox x:Name=""TxtBackTitle"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
+
+              <CheckBox x:Name=""ChkOnlyOwned"" Content=""Nur Streamer.bot-Rewards (IsOurs) schalten"" Margin=""0,0,0,5""/>
+              <CheckBox x:Name=""ChkOnlyKnown"" Content=""Unbekannte/fremde Rewards unberührt lassen"" Margin=""0,0,0,5""/>
+              <CheckBox x:Name=""ChkNotifySwitch"" Content=""Menüwechsel im Twitch-Chat melden"" Margin=""0,0,0,5""/>
+              <CheckBox x:Name=""ChkAutoRefund"" Content=""Navigations-Rewards (Menü/Zurück) erstatten"" Margin=""0,0,0,8""/>
+
+              <DockPanel Margin=""0,2,0,6"">
                 <TextBlock Text=""📂 SUBMENÜS"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
                 <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"">
                   <Button x:Name=""BtnAddSub"" Content=""+ Neu"" Style=""{StaticResource PrimaryButton}"" Padding=""8,3"" Margin=""0,0,6,0""/>
@@ -1942,38 +1959,55 @@ public class CPHInline
 
         <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
           <DockPanel LastChildFill=""False"">
-            <StackPanel DockPanel.Dock=""Top"">
-              <TextBlock Text=""✏️ SUBMENÜ BEARBEITEN"" Style=""{StaticResource CardTitleStyle}""/>
-              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+            <ScrollViewer DockPanel.Dock=""Top"" VerticalScrollBarVisibility=""Auto"">
+              <StackPanel Margin=""0,0,4,0"">
+                <TextBlock Text=""✏️ SUBMENÜ BEARBEITEN"" Style=""{StaticResource CardTitleStyle}""/>
+                <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
 
-              <Grid Margin=""0,0,0,10"">
-                <Grid.ColumnDefinitions><ColumnDefinition Width=""180""/><ColumnDefinition Width=""12""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
-                <StackPanel Grid.Column=""0""><TextBlock Text=""Menü-ID (eindeutig)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/><TextBox x:Name=""TxtSubId"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas""/></StackPanel>
-                <StackPanel Grid.Column=""2""><TextBlock Text=""Anzeigename"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/><TextBox x:Name=""TxtSubName"" Style=""{StaticResource DarkTextBox}""/></StackPanel>
-              </Grid>
+                <Grid Margin=""0,0,0,8"">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width=""170""/><ColumnDefinition Width=""12""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column=""0""><TextBlock Text=""Menü-ID (eindeutig)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/><TextBox x:Name=""TxtSubId"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas""/></StackPanel>
+                  <StackPanel Grid.Column=""2""><TextBlock Text=""Anzeigename"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/><TextBox x:Name=""TxtSubName"" Style=""{StaticResource DarkTextBox}""/></StackPanel>
+                </Grid>
 
-              <TextBlock Text=""Eintritts-Reward Titel (welcher Twitch-Reward öffnet dieses Submenü?)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/>
-              <TextBox x:Name=""TxtSubEntry"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
+                <TextBlock Text=""Eintritts-Reward Titel (welcher Twitch-Reward öffnet dieses Submenü?)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
+                <Grid Margin=""0,0,0,4"">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""8""/><ColumnDefinition Width=""Auto""/></Grid.ColumnDefinitions>
+                  <ComboBox x:Name=""CmbPickSubEntry"" Grid.Column=""0"" Style=""{StaticResource DarkComboBox}""/>
+                  <Button x:Name=""BtnSetSubEntry"" Grid.Column=""2"" Content=""Übernehmen"" Style=""{StaticResource DarkButton}"" Padding=""10,4""/>
+                </Grid>
+                <TextBox x:Name=""TxtSubEntry"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
 
-              <TextBlock Text=""Ziel-Gruppen im Submenü (kommagetrennt, z. B. [OCARINA])"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/>
-              <TextBox x:Name=""TxtSubGroups"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
+                <TextBlock Text=""Ziel-Gruppen im Submenü (kommagetrennt, z. B. [OCARINA])"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
+                <Grid Margin=""0,0,0,4"">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""8""/><ColumnDefinition Width=""Auto""/></Grid.ColumnDefinitions>
+                  <ComboBox x:Name=""CmbPickSubGroup"" Grid.Column=""0"" Style=""{StaticResource DarkComboBox}""/>
+                  <Button x:Name=""BtnAddSubGroup"" Grid.Column=""2"" Content=""+ Gruppe"" Style=""{StaticResource DarkButton}"" Padding=""10,4""/>
+                </Grid>
+                <TextBox x:Name=""TxtSubGroups"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
 
-              <TextBlock Text=""Zusätzliche Ziel-Reward-Titel (optional, kommagetrennt)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/>
-              <TextBox x:Name=""TxtSubTitles"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
+                <TextBlock Text=""Zusätzliche Ziel-Reward-Titel (optional, kommagetrennt)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
+                <Grid Margin=""0,0,0,4"">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""8""/><ColumnDefinition Width=""Auto""/></Grid.ColumnDefinitions>
+                  <ComboBox x:Name=""CmbPickSubTitle"" Grid.Column=""0"" Style=""{StaticResource DarkComboBox}""/>
+                  <Button x:Name=""BtnAddSubTitle"" Grid.Column=""2"" Content=""+ Reward"" Style=""{StaticResource DarkButton}"" Padding=""10,4""/>
+                </Grid>
+                <TextBox x:Name=""TxtSubTitles"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
 
-              <TextBlock Text=""Übergeordnetes Menü-ID (leer = Hauptmenü, oder ID eines Eltern-Submenüs)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/>
-              <TextBox x:Name=""TxtSubParent"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" Margin=""0,0,0,12""/>
+                <TextBlock Text=""Übergeordnetes Menü"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
+                <ComboBox x:Name=""CmbSubParent"" Style=""{StaticResource DarkComboBox}"" Margin=""0,0,0,10""/>
 
-              <StackPanel Orientation=""Horizontal"" Margin=""0,0,0,14"">
-                <CheckBox x:Name=""ChkSubBack"" Content=""„Zurück“-Button anzeigen"" Margin=""0,0,18,0""/>
-                <CheckBox x:Name=""ChkSubKeepMain"" Content=""Hauptmenü zusätzlich sichtbar lassen""/>
+                <StackPanel Orientation=""Horizontal"" Margin=""0,0,0,12"">
+                  <CheckBox x:Name=""ChkSubBack"" Content=""„Zurück“-Button anzeigen"" Margin=""0,0,18,0""/>
+                  <CheckBox x:Name=""ChkSubKeepMain"" Content=""Hauptmenü zusätzlich sichtbar lassen""/>
+                </StackPanel>
+
+                <Button x:Name=""BtnApplySub"" Content=""✅ Submenü-Änderungen übernehmen"" Style=""{StaticResource GreenButton}"" HorizontalAlignment=""Left""/>
               </StackPanel>
+            </ScrollViewer>
 
-              <Button x:Name=""BtnApplySub"" Content=""✅ Submenü-Änderungen übernehmen"" Style=""{StaticResource GreenButton}"" HorizontalAlignment=""Left""/>
-            </StackPanel>
-
-            <Border DockPanel.Dock=""Bottom"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"">
-              <TextBlock Text=""💡 Tipp: Wechsle danach einfach in Tab 2 (Menü-Simulator), lade deine echten Streamer.bot-Rewards und klicke dich wie ein Zuschauer durch alle Menüs — komplett ohne Live-Auswirkung im Trockenlauf!"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
+            <Border DockPanel.Dock=""Bottom"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""6"" Padding=""10,8"" Margin=""0,8,0,0"">
+              <TextBlock Text=""💡 Alle Dropdowns werden automatisch mit deinen echten Streamer.bot-Gruppen &amp; Rewards befüllt — kein Copy &amp; Paste nötig!"" Style=""{StaticResource HintStyle}""/>
             </Border>
           </DockPanel>
         </Border>
@@ -2263,8 +2297,19 @@ public class CPHInline
         var txtSubEntry = (TextBox)win.FindName("TxtSubEntry");
         var txtSubGroups = (TextBox)win.FindName("TxtSubGroups");
         var txtSubTitles = (TextBox)win.FindName("TxtSubTitles");
-        var txtSubParent = (TextBox)win.FindName("TxtSubParent");
+        var cmbSubParent = (ComboBox)win.FindName("CmbSubParent");
         var chkSubBack = (CheckBox)win.FindName("ChkSubBack");
+        var btnRefreshRewards = (Button)win.FindName("BtnRefreshRewards");
+        var cmbPickMainGroup = (ComboBox)win.FindName("CmbPickMainGroup");
+        var btnAddMainGroup = (Button)win.FindName("BtnAddMainGroup");
+        var cmbPickBackReward = (ComboBox)win.FindName("CmbPickBackReward");
+        var btnSetBackReward = (Button)win.FindName("BtnSetBackReward");
+        var cmbPickSubEntry = (ComboBox)win.FindName("CmbPickSubEntry");
+        var btnSetSubEntry = (Button)win.FindName("BtnSetSubEntry");
+        var cmbPickSubGroup = (ComboBox)win.FindName("CmbPickSubGroup");
+        var btnAddSubGroup = (Button)win.FindName("BtnAddSubGroup");
+        var cmbPickSubTitle = (ComboBox)win.FindName("CmbPickSubTitle");
+        var btnAddSubTitle = (Button)win.FindName("BtnAddSubTitle");
         var chkSubKeepMain = (CheckBox)win.FindName("ChkSubKeepMain");
         var btnApplySub = (Button)win.FindName("BtnApplySub");
 
@@ -2378,7 +2423,15 @@ public class CPHInline
             txtSubEntry.Text = m.EntryRewardTitle ?? "";
             txtSubGroups.Text = m.TargetGroups ?? "";
             txtSubTitles.Text = m.TargetTitles ?? "";
-            txtSubParent.Text = m.ParentMenuId ?? "";
+            cmbSubParent.Items.Clear();
+            cmbSubParent.Items.Add("(Hauptmenü)");
+            for (int pi = 0; pi < working.Submenus.Count; pi++)
+            {
+                if (working.Submenus[pi] != null && !string.Equals(working.Submenus[pi].Id, m.Id, StringComparison.OrdinalIgnoreCase))
+                    cmbSubParent.Items.Add(working.Submenus[pi].Id);
+            }
+            cmbSubParent.SelectedItem = string.IsNullOrEmpty(m.ParentMenuId) ? "(Hauptmenü)" : m.ParentMenuId;
+            if (cmbSubParent.SelectedIndex < 0) cmbSubParent.SelectedIndex = 0;
             chkSubBack.IsChecked = m.ShowBackButton;
             chkSubKeepMain.IsChecked = m.KeepMainVisible;
         };
@@ -2419,14 +2472,80 @@ public class CPHInline
             m.EntryRewardTitle = (txtSubEntry.Text ?? "").Trim();
             m.TargetGroups = (txtSubGroups.Text ?? "").Trim();
             m.TargetTitles = (txtSubTitles.Text ?? "").Trim();
-            m.ParentMenuId = (txtSubParent.Text ?? "").Trim();
+            string selParent = cmbSubParent.SelectedItem != null ? cmbSubParent.SelectedItem.ToString() : "(Hauptmenü)";
+            m.ParentMenuId = selParent == "(Hauptmenü)" ? "" : selParent;
             m.ShowBackButton = chkSubBack.IsChecked == true;
             m.KeepMainVisible = chkSubKeepMain.IsChecked == true;
             refreshSubmenuList();
             txtStatus.Text = "Submenü '" + m.DisplayName + "' übernommen (zum Sichern auf 'Speichern' klicken).";
         };
 
-        Action syncWorkingHeaderFields = delegate
+        Action<TextBox, string> appendCsvValue = delegate(TextBox tb, string val)
+        {
+            if (string.IsNullOrWhiteSpace(val)) return;
+            List<string> cur = SplitCsv(tb.Text);
+            if (!ContainsIgnoreCase(cur, val.Trim()))
+                cur.Add(val.Trim());
+            tb.Text = string.Join(", ", cur.ToArray());
+        };
+
+        Action populateRewardDropdowns = delegate
+        {
+            List<RewardSnapshot> live = LoadLiveStreamerBotRewards(out string err);
+            var groups = new List<string>();
+            var titles = new List<string>();
+            for (int i = 0; i < live.Count; i++)
+            {
+                if (!string.IsNullOrEmpty(live[i].Group) && !ContainsIgnoreCase(groups, live[i].Group))
+                    groups.Add(live[i].Group);
+                if (!string.IsNullOrEmpty(live[i].Title) && !ContainsIgnoreCase(titles, live[i].Title))
+                    titles.Add(live[i].Title);
+            }
+            groups.Sort(StringComparer.OrdinalIgnoreCase);
+            titles.Sort(StringComparer.OrdinalIgnoreCase);
+
+            cmbPickMainGroup.Items.Clear();
+            cmbPickSubGroup.Items.Clear();
+            for (int i = 0; i < groups.Count; i++)
+            {
+                cmbPickMainGroup.Items.Add(groups[i]);
+                cmbPickSubGroup.Items.Add(groups[i]);
+            }
+            if (groups.Count > 0)
+            {
+                cmbPickMainGroup.SelectedIndex = 0;
+                cmbPickSubGroup.SelectedIndex = 0;
+            }
+
+            cmbPickBackReward.Items.Clear();
+            cmbPickSubEntry.Items.Clear();
+            cmbPickSubTitle.Items.Clear();
+            for (int i = 0; i < titles.Count; i++)
+            {
+                cmbPickBackReward.Items.Add(titles[i]);
+                cmbPickSubEntry.Items.Add(titles[i]);
+                cmbPickSubTitle.Items.Add(titles[i]);
+            }
+            if (titles.Count > 0)
+            {
+                cmbPickBackReward.SelectedIndex = 0;
+                cmbPickSubEntry.SelectedIndex = 0;
+                cmbPickSubTitle.SelectedIndex = 0;
+            }
+
+            txtStatus.Text = string.IsNullOrEmpty(err)
+                ? (live.Count + " Rewards & " + groups.Count + " Gruppen aus Streamer.bot geladen.")
+                : ("Hinweis: " + err);
+        };
+
+        btnRefreshRewards.Click += delegate { populateRewardDropdowns(); };
+        btnAddMainGroup.Click += delegate { if (cmbPickMainGroup.SelectedItem != null) appendCsvValue(txtMainGroups, cmbPickMainGroup.SelectedItem.ToString()); };
+        btnSetBackReward.Click += delegate { if (cmbPickBackReward.SelectedItem != null) txtBackTitle.Text = cmbPickBackReward.SelectedItem.ToString(); };
+        btnSetSubEntry.Click += delegate { if (cmbPickSubEntry.SelectedItem != null) txtSubEntry.Text = cmbPickSubEntry.SelectedItem.ToString(); };
+        btnAddSubGroup.Click += delegate { if (cmbPickSubGroup.SelectedItem != null) appendCsvValue(txtSubGroups, cmbPickSubGroup.SelectedItem.ToString()); };
+        btnAddSubTitle.Click += delegate { if (cmbPickSubTitle.SelectedItem != null) appendCsvValue(txtSubTitles, cmbPickSubTitle.SelectedItem.ToString()); };
+
+                Action syncWorkingHeaderFields = delegate
         {
             working.Enabled = chkEnabled.IsChecked == true;
             working.MainGroups = (txtMainGroups.Text ?? "").Trim();
@@ -2884,6 +3003,7 @@ public class CPHInline
             refreshLiveStatus();
         };
         bindToUi(working);
+        populateRewardDropdowns();
 
         // Footer events
         btnCancel.Click += delegate { win.Close(); };
