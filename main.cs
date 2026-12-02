@@ -2096,7 +2096,7 @@ public class CPHInline
             <StackPanel DockPanel.Dock=""Top"">
               <TextBlock Text=""🚀 UPDATE-STEUERUNG"" Style=""{StaticResource CardTitleStyle}""/>
               <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
-              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
+              <Border x:Name=""BdUpdBanner"" Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1.5"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
                 <StackPanel>
                   <TextBlock Text=""Installierte Version:"" Style=""{StaticResource HintStyle}""/>
                   <TextBlock x:Name=""TxtUpdBannerVer"" Text=""v1.0.0-dev (DEV)"" FontSize=""15"" FontWeight=""Bold"" Foreground=""#C49BFF"" Margin=""0,2,0,4""/>
@@ -2327,6 +2327,7 @@ public class CPHInline
         var rbChanDev = (RadioButton)win.FindName("RbChanDev");
         var chkAutoUpd = (CheckBox)win.FindName("ChkAutoUpd");
         var chkNotifyChat = (CheckBox)win.FindName("ChkNotifyChat");
+        var bdUpdBanner = (Border)win.FindName("BdUpdBanner");
         var txtUpdBannerVer = (TextBlock)win.FindName("TxtUpdBannerVer");
         var txtUpdResult = (TextBlock)win.FindName("TxtUpdResult");
         var btnCheckUpd = (Button)win.FindName("BtnCheckUpd");
@@ -2685,10 +2686,39 @@ public class CPHInline
         rbChanStable.Checked += delegate { updateRadioBorders(); };
         rbChanDev.Checked += delegate { updateRadioBorders(); };
 
+        Action<string> styleUpdateBanner = delegate(string state)
+        {
+            if (state == "ok")
+            {
+                bdUpdBanner.Background = brush(20, 43, 32);
+                bdUpdBanner.BorderBrush = brush(34, 197, 94);
+                txtUpdBannerVer.Foreground = brush(74, 222, 128);
+            }
+            else if (state == "outdated")
+            {
+                bdUpdBanner.Background = brush(46, 22, 27);
+                bdUpdBanner.BorderBrush = brush(239, 68, 68);
+                txtUpdBannerVer.Foreground = brush(248, 113, 113);
+            }
+            else
+            {
+                bdUpdBanner.Background = brush(23, 23, 30);
+                bdUpdBanner.BorderBrush = brush(62, 62, 84);
+                txtUpdBannerVer.Foreground = brush(196, 155, 255);
+            }
+        };
+        string storedUpdAvail = GetGlobalStringRaw(VarUpdateAvailable);
+        if (string.Equals(storedUpdAvail, "true", StringComparison.OrdinalIgnoreCase))
+            styleUpdateBanner("outdated");
+        else if (string.Equals(storedUpdAvail, "false", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(GetGlobalStringRaw(VarLastUpdateCheckIso)))
+            styleUpdateBanner("ok");
+
         btnCheckUpd.Click += delegate
         {
             string ch = rbChanDev.IsChecked == true ? "dev" : "stable";
+            styleUpdateBanner("neutral");
             UpdateCheckResult res = PerformUpdateCheck(ch);
+            styleUpdateBanner(!res.Success || res.UpdateAvailable ? "outdated" : "ok");
             txtUpdResult.Text = !res.Success
                 ? ("❌ Fehler: " + res.ErrorMessage)
                 : (res.UpdateAvailable ? ("🔔 Update verfügbar [" + res.Channel + "]: v" + res.DisplayVersion) : ("✅ Aktuell [" + res.Channel + "]: v" + res.DisplayVersion));
@@ -2697,6 +2727,7 @@ public class CPHInline
         {
             string ch = rbChanDev.IsChecked == true ? "dev" : "stable";
             UpdateDownloadResult dl = PerformUpdateDownload(true, false, ch, ch == "stable");
+            styleUpdateBanner(dl.Success ? "ok" : "outdated");
             txtUpdResult.Text = !dl.Success
                 ? ("❌ Download fehlgeschlagen: " + dl.ErrorMessage)
                 : ("✅ Gespeichert: " + FormatChatSafePath(dl.FilePath, false) + (dl.CopiedToClipboard ? " (in Zwischenablage!)" : ""));
