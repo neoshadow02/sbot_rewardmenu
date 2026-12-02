@@ -1,0 +1,24 @@
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+*.log
+
+# Build artifacts
+bin/
+obj/
+
+# Local secrets & tokens (NEVER commit!)
+github_token.txt
+*token*.txt
+.env
+.env.*
+
+# Local Streamer.bot plugin, update/install & private sound folders
+plugins/
+sounds/
+*.mp3
+*.wav
+*.ogg
+settings.json

@@ -1,0 +1,2890 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+public class CPHInline
+{
+    // =========================================================================
+    // PROJECT & UPDATE CONSTANTS
+    // =========================================================================
+    private const string ScriptVersion = "1.0.0-dev";
+    private const string DefaultUpdateChannel = "dev";
+    private const string GitHubRepoOwner = "neoshadow02";
+    private const string GitHubRepoName = "sbot_rewardmenu";
+    private const string GitHubRepoUrl = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName;
+    private const string GitHubLatestReleaseUrl = "https://api.github.com/repos/" + GitHubRepoOwner + "/" + GitHubRepoName + "/releases/latest";
+    private const string GitHubDevCommitUrl = "https://api.github.com/repos/" + GitHubRepoOwner + "/" + GitHubRepoName + "/commits/dev";
+    private const string GitHubReleasesFallbackUrl = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName + "/releases/latest";
+    private const string GitHubDevBranchUrl = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName + "/tree/dev";
+    private const string GitHubDevCommitsListUrl = "https://api.github.com/repos/" + GitHubRepoOwner + "/" + GitHubRepoName + "/commits?sha=dev&per_page=15";
+    private const string GitHubReleasesListUrl = "https://api.github.com/repos/" + GitHubRepoOwner + "/" + GitHubRepoName + "/releases?per_page=10";
+    private const string GitHubDevCommitsWebUrl = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName + "/commits/dev";
+    private const string GitHubReleasesWebUrl = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName + "/releases";
+    private const string GitHubReleaseUrlPrefix = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName + "/";
+    private const string GitHubRawFileUrlTemplate = "https://raw.githubusercontent.com/" + GitHubRepoOwner + "/" + GitHubRepoName + "/{0}/{1}";
+
+    private const string LogTag = "[RewardMenu]";
+    private const string PluginsRootFolderName = "plugins";
+    private const string PluginUpdatesFolderName = "updates";
+    private const string PluginDataFolderName = "data";
+    private const string PluginBackupsFolderName = "backups";
+    private const string PluginSettingsFileName = "settings.json";
+    private const string PluginReadmeLinkFileName = "readme.lnk";
+    private const string PluginReadmeUrlFallbackFileName = "readme.url";
+    private const string GitHubTokenFileName = "github_token.txt";
+    private const string GitHubTokenEnvVar = "SBOT_REWARDMENU_GITHUB_TOKEN";
+
+    private const int MaxSettingsBackups = 10;
+    private const int UpdateCheckIntervalHours = 24;
+    private const int ManualUpdateCooldownSeconds = 15;
+    private const int UpdateCheckTimeoutMs = 8000;
+    private const int UpdateDownloadTimeoutMs = 15000;
+    private const int MaxChatMessageLength = 490;
+    private const int MaxReleaseJsonBytes = 512 * 1024;
+    private const int MaxChangelogJsonBytes = 512 * 1024;
+    private const int MaxImportDownloadBytes = 2 * 1024 * 1024;
+    private const int MaxImportDecompressedBytes = 4 * 1024 * 1024;
+
+    // Global variable keys
+    private const string VarActiveMenuId = "REWARDMENU_active_menu";
+    private const string VarLastSwitchIso = "REWARDMENU_last_switch_iso";
+    private const string VarLanguage = "REWARDMENU_language";
+    private const string VarScriptVersion = "REWARDMENU_script_version";
+    private const string VarUpdateChannel = "REWARDMENU_update_channel";
+    private const string VarInstalledDevSha = "REWARDMENU_installed_dev_sha";
+    private const string VarLatestDevSha = "REWARDMENU_latest_dev_sha";
+    private const string VarLatestVersion = "REWARDMENU_latest_version";
+    private const string VarUpdateAvailable = "REWARDMENU_update_available";
+    private const string VarLastUpdateCheckIso = "REWARDMENU_last_update_check_iso";
+    private const string VarLastManualUpdateIso = "REWARDMENU_last_manual_update_iso";
+
+    // Thread-safety locks & runtime state
+    private static readonly object StateLock = new object();
+    private static readonly object SettingsLock = new object();
+    private static readonly object UiLock = new object();
+    private static Window ActiveSettingsWindow = null;
+    private static RewardMenuSettings CachedSettings = null;
+    private static DateTime CachedSettingsWriteUtc = DateTime.MinValue;
+
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly Regex StrictTagNameRegex = new Regex(@"^[vV]?\d+\.\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?$", RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex StrictCleanVersionRegex = new Regex(@"^\d+\.\d+(?:\.\d+){0,2}$", RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex StrictShaRegex = new Regex(@"^[0-9a-fA-F]{7,40}$", RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex StrictFolderRegex = new Regex(@"^(?:\d+\.\d+(?:\.\d+){0,2}|dev-[0-9a-f]{7,12})$", RegexOptions.Compiled, RegexTimeout);
+
+    private static readonly string[] MessageKeys = new string[]
+    {
+        "rmMsgMenuOpened",
+        "rmMsgReturnedMain",
+        "rmMsgMenuNotFound",
+        "rmMsgPermissionDenied",
+        "rmMsgUpdateAvailable",
+        "rmMsgUpdateUpToDate",
+        "rmMsgUpdateCheckFailed",
+        "rmMsgUpdateDenied",
+        "rmMsgUpdateDownloadSuccess",
+        "rmMsgUpdateDownloadFileOnly",
+        "rmMsgUpdateDownloadFailed",
+        "rmMsgUpdateDownloadDenied"
+    };
+
+    // =========================================================================
+    // DATA MODELS
+    // =========================================================================
+    private class RewardSubmenuConfig
+    {
+        public string Id { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public string EntryRewardTitle { get; set; } = "";
+        public string TargetGroups { get; set; } = "";
+        public string TargetTitles { get; set; } = "";
+        public string ParentMenuId { get; set; } = ""; // empty = main menu
+        public bool ShowBackButton { get; set; } = true;
+        public bool KeepMainVisible { get; set; } = false;
+    }
+
+    private class RewardMenuSettings
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public bool Enabled { get; set; } = true;
+        public string MainGroups { get; set; } = "Allgemein";
+        public string MainTitles { get; set; } = "";
+        public string BackButtonTitle { get; set; } = "Zurück";
+        public bool OnlyManageOwnedRewards { get; set; } = true;
+        public bool OnlyManageKnownGroups { get; set; } = true;
+        public bool NotifyChatOnSwitch { get; set; } = false;
+        public bool AutoRefundNavigation { get; set; } = false;
+        public int AutoReturnTimeoutSec { get; set; } = 0;
+
+        public List<RewardSubmenuConfig> Submenus { get; set; } = new List<RewardSubmenuConfig>();
+
+        public string UpdateChannel { get; set; } = DefaultUpdateChannel;
+        public bool CheckForUpdates { get; set; } = true;
+        public bool UpdateNotifyChat { get; set; } = true;
+
+        public string Language { get; set; } = "de";
+        public Dictionary<string, string> CustomMessages { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        public static RewardMenuSettings CreateDefaults()
+        {
+            var s = new RewardMenuSettings();
+            s.Submenus.Add(new RewardSubmenuConfig
+            {
+                Id = "ocarina",
+                DisplayName = "🎵 Ocarina",
+                EntryRewardTitle = "Spiele Ocarina",
+                TargetGroups = "[OCARINA]",
+                TargetTitles = "",
+                ParentMenuId = "",
+                ShowBackButton = true,
+                KeepMainVisible = false
+            });
+            s.Submenus.Add(new RewardSubmenuConfig
+            {
+                Id = "windwaker",
+                DisplayName = "🎼 Wind Waker",
+                EntryRewardTitle = "Spiele Taktstock des Windes",
+                TargetGroups = "[WINDWAKER]",
+                TargetTitles = "",
+                ParentMenuId = "",
+                ShowBackButton = true,
+                KeepMainVisible = false
+            });
+            s.Normalize();
+            return s;
+        }
+
+        public RewardMenuSettings Clone()
+        {
+            string json = JsonConvert.SerializeObject(this);
+            RewardMenuSettings copy = JsonConvert.DeserializeObject<RewardMenuSettings>(json) ?? CreateDefaults();
+            copy.Normalize();
+            return copy;
+        }
+
+        public void Normalize()
+        {
+            SchemaVersion = 1;
+            MainGroups = (MainGroups ?? "Allgemein").Trim();
+            MainTitles = (MainTitles ?? "").Trim();
+            BackButtonTitle = string.IsNullOrWhiteSpace(BackButtonTitle) ? "Zurück" : BackButtonTitle.Trim();
+            if (AutoReturnTimeoutSec < 0) AutoReturnTimeoutSec = 0;
+            if (AutoReturnTimeoutSec > 3600) AutoReturnTimeoutSec = 3600;
+            UpdateChannel = string.Equals((UpdateChannel ?? "").Trim(), "stable", StringComparison.OrdinalIgnoreCase) ? "stable" : "dev";
+            Language = string.IsNullOrWhiteSpace(Language) ? "de" : Language.Trim().ToLowerInvariant();
+            if (Submenus == null) Submenus = new List<RewardSubmenuConfig>();
+            for (int i = 0; i < Submenus.Count; i++)
+            {
+                RewardSubmenuConfig m = Submenus[i];
+                if (m == null) continue;
+                m.Id = string.IsNullOrWhiteSpace(m.Id) ? ("menu_" + (i + 1)) : m.Id.Trim();
+                m.DisplayName = string.IsNullOrWhiteSpace(m.DisplayName) ? m.Id : m.DisplayName.Trim();
+                m.EntryRewardTitle = (m.EntryRewardTitle ?? "").Trim();
+                m.TargetGroups = (m.TargetGroups ?? "").Trim();
+                m.TargetTitles = (m.TargetTitles ?? "").Trim();
+                m.ParentMenuId = (m.ParentMenuId ?? "").Trim();
+                if (string.Equals(m.ParentMenuId, m.Id, StringComparison.OrdinalIgnoreCase))
+                    m.ParentMenuId = "";
+            }
+            if (CustomMessages == null)
+                CustomMessages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            else
+                CustomMessages = new Dictionary<string, string>(CustomMessages, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private class RewardSnapshot
+    {
+        public string Id { get; set; }
+        public string Title { get; set; }
+        public string Group { get; set; }
+        public bool Enabled { get; set; }
+        public bool IsOurs { get; set; }
+        public int Cost { get; set; }
+    }
+
+    private class MenuEvaluationResult
+    {
+        public string TargetMenuId { get; set; } // "" = main
+        public string TargetMenuName { get; set; }
+        public List<RewardSnapshot> VisibleRewards { get; set; } = new List<RewardSnapshot>();
+        public List<RewardSnapshot> ToEnable { get; set; } = new List<RewardSnapshot>();
+        public List<RewardSnapshot> ToDisable { get; set; } = new List<RewardSnapshot>();
+        public List<string> Warnings { get; set; } = new List<string>();
+    }
+
+    // =========================================================================
+    // PUBLIC ENTRY POINTS (STREAMER.BOT ACTIONS)
+    // =========================================================================
+    public bool Execute()
+    {
+        return ReturnToMainMenu();
+    }
+
+    public bool OpenSettingsGui()
+    {
+        try
+        {
+            EnsurePluginDirectoryAndReadmeLink();
+            GetLoadedSettings();
+
+            lock (UiLock)
+            {
+                if (ActiveSettingsWindow != null)
+                {
+                    Window existing = ActiveSettingsWindow;
+                    try
+                    {
+                        existing.Dispatcher.Invoke(new Action(delegate
+                        {
+                            if (existing.WindowState == WindowState.Minimized)
+                                existing.WindowState = WindowState.Normal;
+                            existing.Activate();
+                            existing.Topmost = true;
+                            existing.Topmost = false;
+                            existing.Focus();
+                        }));
+                    }
+                    catch { }
+                    return true;
+                }
+            }
+
+            Thread t = new Thread(RunSettingsGuiThread);
+            t.IsBackground = true;
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+        }
+        catch (Exception ex)
+        {
+            CPH.LogError($"{LogTag} Could not open Settings GUI: {SanitizeLogText(ex.Message)}");
+        }
+        return true;
+    }
+
+    // Bind directly to Twitch -> Channel Reward Redemption trigger!
+    // Automatically detects Back button or any configured Submenu EntryRewardTitle.
+    public bool HandleRewardRedemption()
+    {
+        try
+        {
+            RewardMenuSettings s = GetLoadedSettings();
+            if (!s.Enabled) return true;
+
+            string rewardTitle = GetArgString("rewardName");
+            if (string.IsNullOrEmpty(rewardTitle))
+                rewardTitle = GetArgString("rewardTitle");
+            if (string.IsNullOrEmpty(rewardTitle))
+                return true;
+
+            string lang = GetStoredLanguageFast();
+
+            // 1. Check Back Button
+            if (!string.IsNullOrEmpty(s.BackButtonTitle) &&
+                string.Equals(rewardTitle, s.BackButtonTitle, StringComparison.OrdinalIgnoreCase))
+            {
+                string currentMenuId = GetGlobalStringRaw(VarActiveMenuId);
+                RewardSubmenuConfig currentSub = FindSubmenuById(s, currentMenuId);
+                string parentId = currentSub != null ? (currentSub.ParentMenuId ?? "") : "";
+
+                ApplyMenuTransition(s, parentId, dryRun: false, out MenuEvaluationResult eval);
+                TryRefundCurrentRedemptionIfConfigured(s);
+
+                if (s.NotifyChatOnSwitch)
+                {
+                    string msgKey = string.IsNullOrEmpty(parentId) ? "rmMsgReturnedMain" : "rmMsgMenuOpened";
+                    SafeSendMessage(Msg(msgKey, lang).Replace("%menu%", eval.TargetMenuName));
+                }
+                return true;
+            }
+
+            // 2. Check Submenu Entry Rewards
+            for (int i = 0; i < s.Submenus.Count; i++)
+            {
+                RewardSubmenuConfig sub = s.Submenus[i];
+                if (sub != null && !string.IsNullOrEmpty(sub.EntryRewardTitle) &&
+                    string.Equals(rewardTitle, sub.EntryRewardTitle, StringComparison.OrdinalIgnoreCase))
+                {
+                    ApplyMenuTransition(s, sub.Id, dryRun: false, out MenuEvaluationResult eval);
+                    TryRefundCurrentRedemptionIfConfigured(s);
+
+                    if (s.NotifyChatOnSwitch)
+                        SafeSendMessage(Msg("rmMsgMenuOpened", lang).Replace("%menu%", eval.TargetMenuName));
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            CPH.LogError($"{LogTag} Error in HandleRewardRedemption: {SanitizeLogText(ex.Message)}");
+        }
+        return true;
+    }
+
+    // Call from any Action with argument 'menuId' (empty = main menu)
+    public bool OpenMenuById()
+    {
+        try
+        {
+            RewardMenuSettings s = GetLoadedSettings();
+            if (!s.Enabled) return true;
+            string menuId = GetArgString("menuId");
+            string lang = GetStoredLanguageFast();
+
+            if (!string.IsNullOrEmpty(menuId) && FindSubmenuById(s, menuId) == null)
+            {
+                CPH.LogWarn($"{LogTag} Menu '{SanitizeLogText(menuId)}' not found.");
+                if (s.NotifyChatOnSwitch)
+                    SafeSendMessage(Msg("rmMsgMenuNotFound", lang).Replace("%menu%", menuId));
+                return true;
+            }
+
+            ApplyMenuTransition(s, menuId, dryRun: false, out MenuEvaluationResult eval);
+            if (s.NotifyChatOnSwitch)
+            {
+                string key = string.IsNullOrEmpty(menuId) ? "rmMsgReturnedMain" : "rmMsgMenuOpened";
+                SafeSendMessage(Msg(key, lang).Replace("%menu%", eval.TargetMenuName));
+            }
+        }
+        catch (Exception ex)
+        {
+            CPH.LogError($"{LogTag} Error in OpenMenuById: {SanitizeLogText(ex.Message)}");
+        }
+        return true;
+    }
+
+    public bool ReturnToMainMenu()
+    {
+        try
+        {
+            EnsurePluginDirectoryAndReadmeLink();
+            RewardMenuSettings s = GetLoadedSettings();
+            if (!s.Enabled) return true;
+
+            ApplyMenuTransition(s, "", dryRun: false, out MenuEvaluationResult eval);
+            CPH.LogInfo($"{LogTag} Switched to Main Menu (enabled: {eval.ToEnable.Count}, disabled: {eval.ToDisable.Count}).");
+            TryRunScheduledUpdateCheck(GetStoredLanguageFast());
+        }
+        catch (Exception ex)
+        {
+            CPH.LogError($"{LogTag} Error in ReturnToMainMenu: {SanitizeLogText(ex.Message)}");
+        }
+        return true;
+    }
+
+    // =========================================================================
+    // CORE REWARD ENGINE & SIMULATOR EVALUATION
+    // =========================================================================
+    private List<RewardSnapshot> LoadLiveStreamerBotRewards(out string loadError)
+    {
+        loadError = "";
+        var list = new List<RewardSnapshot>();
+        try
+        {
+            var rawRewards = CPH.TwitchGetRewards();
+            if (rawRewards == null)
+            {
+                loadError = "CPH.TwitchGetRewards() gab null zurück (ist Twitch in Streamer.bot verbunden?).";
+                return list;
+            }
+
+            foreach (var r in rawRewards)
+            {
+                if (r == null) continue;
+                list.Add(new RewardSnapshot
+                {
+                    Id = r.Id ?? "",
+                    Title = (r.Title ?? "").Trim(),
+                    Group = (r.Group ?? "").Trim(),
+                    Enabled = r.Enabled,
+                    IsOurs = r.IsOurs,
+                    Cost = r.Cost
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            loadError = SanitizeLogText(ex.Message);
+            CPH.LogWarn($"{LogTag} Could not query Twitch rewards: {loadError}");
+        }
+        return list;
+    }
+
+    private RewardSubmenuConfig FindSubmenuById(RewardMenuSettings s, string menuId)
+    {
+        if (s == null || s.Submenus == null || string.IsNullOrWhiteSpace(menuId)) return null;
+        for (int i = 0; i < s.Submenus.Count; i++)
+        {
+            if (s.Submenus[i] != null && string.Equals(s.Submenus[i].Id, menuId.Trim(), StringComparison.OrdinalIgnoreCase))
+                return s.Submenus[i];
+        }
+        return null;
+    }
+
+    private List<string> SplitCsv(string raw)
+    {
+        var res = new List<string>();
+        if (string.IsNullOrWhiteSpace(raw)) return res;
+        string[] parts = raw.Split(new char[] { ',', ';', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string p = parts[i].Trim();
+            if (p.Length > 0 && !ContainsIgnoreCase(res, p))
+                res.Add(p);
+        }
+        return res;
+    }
+
+    private bool ContainsIgnoreCase(List<string> list, string val)
+    {
+        if (list == null || string.IsNullOrEmpty(val)) return false;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (string.Equals(list[i], val, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private bool MatchesAnyGroupOrTitle(RewardSnapshot r, List<string> groups, List<string> titles)
+    {
+        if (r == null) return false;
+        if (!string.IsNullOrEmpty(r.Group) && ContainsIgnoreCase(groups, r.Group))
+            return true;
+        if (!string.IsNullOrEmpty(r.Title) && ContainsIgnoreCase(titles, r.Title))
+            return true;
+        return false;
+    }
+
+    private MenuEvaluationResult EvaluateMenuState(RewardMenuSettings s, string targetMenuId, List<RewardSnapshot> rewards)
+    {
+        var eval = new MenuEvaluationResult
+        {
+            TargetMenuId = (targetMenuId ?? "").Trim(),
+            TargetMenuName = "🏠 Hauptmenü"
+        };
+
+        RewardSubmenuConfig targetSub = FindSubmenuById(s, eval.TargetMenuId);
+        if (targetSub != null)
+        {
+            eval.TargetMenuId = targetSub.Id;
+            eval.TargetMenuName = targetSub.DisplayName;
+        }
+        else
+        {
+            eval.TargetMenuId = "";
+        }
+
+        List<string> mainGroups = SplitCsv(s.MainGroups);
+        List<string> mainTitles = SplitCsv(s.MainTitles);
+        string backTitle = (s.BackButtonTitle ?? "").Trim();
+
+        // Collect all known groups & titles across main + all submenus (so unmanaged rewards remain untouched)
+        var allKnownGroups = new List<string>(mainGroups);
+        var allKnownTitles = new List<string>(mainTitles);
+        if (!string.IsNullOrEmpty(backTitle) && !ContainsIgnoreCase(allKnownTitles, backTitle))
+            allKnownTitles.Add(backTitle);
+
+        for (int i = 0; i < s.Submenus.Count; i++)
+        {
+            RewardSubmenuConfig sub = s.Submenus[i];
+            if (sub == null) continue;
+            List<string> sg = SplitCsv(sub.TargetGroups);
+            for (int j = 0; j < sg.Count; j++)
+                if (!ContainsIgnoreCase(allKnownGroups, sg[j])) allKnownGroups.Add(sg[j]);
+            List<string> st = SplitCsv(sub.TargetTitles);
+            for (int j = 0; j < st.Count; j++)
+                if (!ContainsIgnoreCase(allKnownTitles, st[j])) allKnownTitles.Add(st[j]);
+            if (!string.IsNullOrEmpty(sub.EntryRewardTitle) && !ContainsIgnoreCase(allKnownTitles, sub.EntryRewardTitle))
+                allKnownTitles.Add(sub.EntryRewardTitle);
+        }
+
+        List<string> activeGroups = new List<string>();
+        List<string> activeTitles = new List<string>();
+
+        if (targetSub == null)
+        {
+            // Main Menu: show main groups + main titles + top-level submenu entry rewards
+            activeGroups.AddRange(mainGroups);
+            activeTitles.AddRange(mainTitles);
+            for (int i = 0; i < s.Submenus.Count; i++)
+            {
+                RewardSubmenuConfig sub = s.Submenus[i];
+                if (sub != null && string.IsNullOrEmpty(sub.ParentMenuId) && !string.IsNullOrEmpty(sub.EntryRewardTitle))
+                {
+                    if (!ContainsIgnoreCase(activeTitles, sub.EntryRewardTitle))
+                        activeTitles.Add(sub.EntryRewardTitle);
+                }
+            }
+        }
+        else
+        {
+            // Submenu: show target groups/titles + child submenu entry rewards + optional back button & main
+            activeGroups.AddRange(SplitCsv(targetSub.TargetGroups));
+            activeTitles.AddRange(SplitCsv(targetSub.TargetTitles));
+            if (targetSub.KeepMainVisible)
+            {
+                activeGroups.AddRange(mainGroups);
+                activeTitles.AddRange(mainTitles);
+            }
+            if (targetSub.ShowBackButton && !string.IsNullOrEmpty(backTitle))
+                activeTitles.Add(backTitle);
+
+            for (int i = 0; i < s.Submenus.Count; i++)
+            {
+                RewardSubmenuConfig child = s.Submenus[i];
+                if (child != null && string.Equals(child.ParentMenuId, targetSub.Id, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(child.EntryRewardTitle))
+                {
+                    if (!ContainsIgnoreCase(activeTitles, child.EntryRewardTitle))
+                        activeTitles.Add(child.EntryRewardTitle);
+                }
+            }
+        }
+
+        for (int i = 0; i < rewards.Count; i++)
+        {
+            RewardSnapshot r = rewards[i];
+            if (r == null) continue;
+
+            bool isKnown = MatchesAnyGroupOrTitle(r, allKnownGroups, allKnownTitles);
+            if (s.OnlyManageKnownGroups && !isKnown)
+                continue;
+
+            bool shouldBeVisible = MatchesAnyGroupOrTitle(r, activeGroups, activeTitles);
+            if (shouldBeVisible)
+                eval.VisibleRewards.Add(r);
+
+            if (s.OnlyManageOwnedRewards && !r.IsOurs)
+            {
+                if (shouldBeVisible != r.Enabled)
+                    eval.Warnings.Add("'" + r.Title + "' gehört nicht Streamer.bot (IsOurs=false) — kann nicht automatisch umgeschaltet werden.");
+                continue;
+            }
+
+            if (shouldBeVisible && !r.Enabled)
+                eval.ToEnable.Add(r);
+            else if (!shouldBeVisible && r.Enabled)
+                eval.ToDisable.Add(r);
+        }
+
+        return eval;
+    }
+
+    private bool ApplyMenuTransition(RewardMenuSettings s, string targetMenuId, bool dryRun, out MenuEvaluationResult eval)
+    {
+        List<RewardSnapshot> rewards = LoadLiveStreamerBotRewards(out string loadErr);
+        eval = EvaluateMenuState(s, targetMenuId, rewards);
+        if (!string.IsNullOrEmpty(loadErr))
+            eval.Warnings.Add(loadErr);
+
+        if (dryRun)
+            return true;
+
+        lock (StateLock)
+        {
+            for (int i = 0; i < eval.ToDisable.Count; i++)
+            {
+                try { CPH.DisableReward(eval.ToDisable[i].Id); }
+                catch (Exception ex) { eval.Warnings.Add("Disable '" + eval.ToDisable[i].Title + "': " + SanitizeLogText(ex.Message)); }
+            }
+            for (int i = 0; i < eval.ToEnable.Count; i++)
+            {
+                try { CPH.EnableReward(eval.ToEnable[i].Id); }
+                catch (Exception ex) { eval.Warnings.Add("Enable '" + eval.ToEnable[i].Title + "': " + SanitizeLogText(ex.Message)); }
+            }
+
+            CPH.SetGlobalVar(VarActiveMenuId, eval.TargetMenuId, true);
+            CPH.SetGlobalVar(VarLastSwitchIso, GetUtcNow().ToString("o", CultureInfo.InvariantCulture), true);
+        }
+
+        return true;
+    }
+
+    private void TryRefundCurrentRedemptionIfConfigured(RewardMenuSettings s)
+    {
+        if (s == null || !s.AutoRefundNavigation) return;
+        string rewardId = GetArgString("rewardId");
+        string redemptionId = GetArgString("redemptionId");
+        if (string.IsNullOrEmpty(rewardId) || string.IsNullOrEmpty(redemptionId)) return;
+        try { CPH.TwitchRedemptionCancel(rewardId, redemptionId); }
+        catch { }
+    }
+
+    // =========================================================================
+    // DUAL-CHANNEL GITHUB UPDATER (!rmUpdate / !rmGetUpdate)
+    // =========================================================================
+    private class UpdateCheckResult
+    {
+        public bool Success { get; set; }
+        public string Channel { get; set; }
+        public bool UpdateAvailable { get; set; }
+        public string DisplayVersion { get; set; }
+        public string FolderName { get; set; }
+        public string TagOrRef { get; set; }
+        public string RemoteSha { get; set; }
+        public string ReleaseUrl { get; set; }
+        public string ErrorMessage { get; set; }
+    }
+
+    private class UpdateDownloadResult
+    {
+        public bool Success { get; set; }
+        public bool UpToDate { get; set; }
+        public bool CopiedToClipboard { get; set; }
+        public string Channel { get; set; }
+        public string DisplayVersion { get; set; }
+        public string FilePath { get; set; }
+        public string ReleaseUrl { get; set; }
+        public string ErrorMessage { get; set; }
+    }
+
+    public bool CheckForUpdate()
+    {
+        try
+        {
+            EnsurePluginDirectoryAndReadmeLink();
+            RewardMenuSettings s = GetLoadedSettings();
+            if (!s.CheckForUpdates) return true;
+            RunUpdateCheck(GetStoredLanguageFast(), isManualCommand: false);
+        }
+        catch (Exception ex) { CPH.LogError($"{LogTag} CheckForUpdate error: {SanitizeLogText(ex.Message)}"); }
+        return true;
+    }
+
+    public bool CheckUpdateManual()
+    {
+        try
+        {
+            string lang = GetStoredLanguageFast();
+            if (!HasBroadcasterPermission(out string userName))
+            {
+                SafeSendMessage(Msg("rmMsgUpdateDenied", lang).Replace("%user%", SanitizeUserName(userName)));
+                return true;
+            }
+            if (IsManualUpdateRateLimited()) return true;
+            CPH.SetGlobalVar(VarLastManualUpdateIso, GetUtcNow().ToString("o", CultureInfo.InvariantCulture), true);
+            RunUpdateCheck(lang, isManualCommand: true);
+        }
+        catch (Exception ex) { CPH.LogError($"{LogTag} CheckUpdateManual error: {SanitizeLogText(ex.Message)}"); }
+        return true;
+    }
+
+    public bool DownloadUpdate()
+    {
+        try
+        {
+            string lang = GetStoredLanguageFast();
+            if (!HasBroadcasterPermission(out string userName))
+            {
+                SafeSendMessage(Msg("rmMsgUpdateDownloadDenied", lang).Replace("%user%", SanitizeUserName(userName)));
+                return true;
+            }
+
+            string rawInput = GetArgString("rawInput").ToLowerInvariant();
+            bool force = rawInput.Contains("force");
+            bool full = rawInput.Contains("full");
+            string overrideCh = rawInput.Contains("stable") || rawInput.Contains("rollback") ? "stable" : (rawInput.Contains("dev") ? "dev" : null);
+            bool allowDowngrade = string.Equals(overrideCh, "stable", StringComparison.OrdinalIgnoreCase);
+
+            UpdateDownloadResult dl = PerformUpdateDownload(force, full, overrideCh, allowDowngrade);
+            if (dl.UpToDate)
+            {
+                SafeSendMessage(Msg("rmMsgUpdateUpToDate", lang)
+                    .Replace("%currentVersion%", ScriptVersion)
+                    .Replace("%latestVersion%", dl.DisplayVersion)
+                    .Replace("%url%", dl.ReleaseUrl ?? GitHubReleasesFallbackUrl));
+                return true;
+            }
+            if (!dl.Success)
+            {
+                SafeSendMessage(Msg("rmMsgUpdateDownloadFailed", lang)
+                    .Replace("%latestVersion%", dl.DisplayVersion ?? ScriptVersion)
+                    .Replace("%currentVersion%", ScriptVersion));
+                return true;
+            }
+
+            string key = dl.CopiedToClipboard ? "rmMsgUpdateDownloadSuccess" : "rmMsgUpdateDownloadFileOnly";
+            SafeSendMessage(Msg(key, lang)
+                .Replace("%latestVersion%", dl.DisplayVersion)
+                .Replace("%currentVersion%", ScriptVersion)
+                .Replace("%filePath%", FormatChatSafePath(dl.FilePath, false))
+                .Replace("%url%", dl.ReleaseUrl ?? GitHubReleasesFallbackUrl));
+        }
+        catch (Exception ex) { CPH.LogError($"{LogTag} DownloadUpdate error: {SanitizeLogText(ex.Message)}"); }
+        return true;
+    }
+
+    private string GetEffectiveUpdateChannel(string overrideChannel = null)
+    {
+        if (!string.IsNullOrWhiteSpace(overrideChannel))
+            return string.Equals(overrideChannel.Trim(), "stable", StringComparison.OrdinalIgnoreCase) ? "stable" : "dev";
+        RewardMenuSettings s = GetLoadedSettings();
+        return s != null && string.Equals(s.UpdateChannel, "stable", StringComparison.OrdinalIgnoreCase) ? "stable" : DefaultUpdateChannel;
+    }
+
+    private UpdateCheckResult PerformUpdateCheck(string overrideChannel = null)
+    {
+        string channel = GetEffectiveUpdateChannel(overrideChannel);
+        var res = new UpdateCheckResult
+        {
+            Success = false,
+            Channel = channel,
+            ReleaseUrl = channel == "dev" ? GitHubDevBranchUrl : GitHubReleasesFallbackUrl
+        };
+
+        try
+        {
+            CPH.SetGlobalVar(VarScriptVersion, ScriptVersion, true);
+            CPH.SetGlobalVar(VarUpdateChannel, channel, true);
+            CPH.SetGlobalVar(VarLastUpdateCheckIso, GetUtcNow().ToString("o", CultureInfo.InvariantCulture), true);
+
+            if (channel == "dev")
+            {
+                string json = FetchLatestReleaseJson(GitHubDevCommitUrl, UpdateCheckTimeoutMs);
+                if (string.IsNullOrEmpty(json))
+                {
+                    res.ErrorMessage = "GitHub Dev-Branch nicht erreichbar (bei privatem Repo: data\\github_token.txt prüfen!).";
+                    return res;
+                }
+                JObject obj = JObject.Parse(json);
+                string fullSha = obj["sha"] != null ? obj["sha"].ToString().Trim() : "";
+                if (string.IsNullOrEmpty(fullSha) || !StrictShaRegex.IsMatch(fullSha))
+                {
+                    res.ErrorMessage = "Ungültige Dev-Commit-SHA.";
+                    return res;
+                }
+                string shortSha = fullSha.Substring(0, 7).ToLowerInvariant();
+                string htmlUrl = ValidateReleaseUrl(obj["html_url"] != null ? obj["html_url"].ToString().Trim() : "");
+                if (htmlUrl == GitHubReleasesFallbackUrl) htmlUrl = GitHubDevBranchUrl;
+
+                string installedSha = GetGlobalStringRaw(VarInstalledDevSha).Trim().ToLowerInvariant();
+                bool isDevBuild = ScriptVersion.IndexOf("-dev", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool avail = !isDevBuild || !string.Equals(installedSha, shortSha, StringComparison.OrdinalIgnoreCase);
+
+                CPH.SetGlobalVar(VarLatestDevSha, shortSha, true);
+                CPH.SetGlobalVar(VarLatestVersion, "dev-" + shortSha, true);
+                CPH.SetGlobalVar(VarUpdateAvailable, avail ? "true" : "false", true);
+
+                res.Success = true;
+                res.UpdateAvailable = avail;
+                res.DisplayVersion = ScriptVersion + " (" + shortSha + ")";
+                res.FolderName = "dev-" + shortSha;
+                res.TagOrRef = "dev";
+                res.RemoteSha = shortSha;
+                res.ReleaseUrl = htmlUrl;
+                return res;
+            }
+            else
+            {
+                string json = FetchLatestReleaseJson(GitHubLatestReleaseUrl, UpdateCheckTimeoutMs);
+                if (string.IsNullOrEmpty(json))
+                {
+                    res.ErrorMessage = "GitHub Latest-Release nicht erreichbar (bei privatem Repo: data\\github_token.txt prüfen!).";
+                    return res;
+                }
+                JObject obj = JObject.Parse(json);
+                string tagName = obj["tag_name"] != null ? obj["tag_name"].ToString().Trim() : "";
+                string releaseUrl = ValidateReleaseUrl(obj["html_url"] != null ? obj["html_url"].ToString().Trim() : "");
+                string cleanLatest = NormalizeVersionString(tagName);
+                if (!StrictTagNameRegex.IsMatch(tagName) || !StrictCleanVersionRegex.IsMatch(cleanLatest))
+                {
+                    res.ErrorMessage = "Ungültiges Release-Tag.";
+                    return res;
+                }
+                bool avail = IsNewerVersion(ScriptVersion, cleanLatest);
+                CPH.SetGlobalVar(VarLatestVersion, cleanLatest, true);
+                CPH.SetGlobalVar(VarUpdateAvailable, avail ? "true" : "false", true);
+
+                res.Success = true;
+                res.UpdateAvailable = avail;
+                res.DisplayVersion = cleanLatest;
+                res.FolderName = cleanLatest;
+                res.TagOrRef = tagName;
+                res.ReleaseUrl = releaseUrl;
+                return res;
+            }
+        }
+        catch (Exception ex)
+        {
+            res.ErrorMessage = SanitizeLogText(ex.Message);
+            CPH.LogWarn($"{LogTag} Update check failed ({channel}): {res.ErrorMessage}");
+            return res;
+        }
+    }
+
+    private UpdateDownloadResult PerformUpdateDownload(bool forceDownload, bool fullImport, string overrideChannel = null, bool allowDowngrade = false)
+    {
+        UpdateCheckResult check = PerformUpdateCheck(overrideChannel);
+        var dl = new UpdateDownloadResult
+        {
+            Success = false,
+            Channel = check.Channel,
+            DisplayVersion = check.DisplayVersion ?? ScriptVersion,
+            ReleaseUrl = check.ReleaseUrl ?? GitHubReleasesFallbackUrl
+        };
+
+        if (!check.Success) { dl.ErrorMessage = check.ErrorMessage; return dl; }
+        if (!check.UpdateAvailable && !forceDownload && !allowDowngrade) { dl.UpToDate = true; return dl; }
+        if (string.IsNullOrEmpty(check.FolderName) || !StrictFolderRegex.IsMatch(check.FolderName))
+        {
+            dl.ErrorMessage = "Ungültiger Zielordnername.";
+            return dl;
+        }
+
+        try
+        {
+            string kind = fullImport ? "import" : "update";
+            string rawUrl = string.Format(CultureInfo.InvariantCulture, GitHubRawFileUrlTemplate, Uri.EscapeDataString(check.TagOrRef), kind + ".sb");
+            string content = DownloadImportString(rawUrl, UpdateDownloadTimeoutMs);
+            if (string.IsNullOrEmpty(content) && !fullImport)
+            {
+                kind = "import";
+                rawUrl = string.Format(CultureInfo.InvariantCulture, GitHubRawFileUrlTemplate, Uri.EscapeDataString(check.TagOrRef), "import.sb");
+                content = DownloadImportString(rawUrl, UpdateDownloadTimeoutMs);
+            }
+            if (string.IsNullOrEmpty(content))
+            {
+                dl.ErrorMessage = "Download fehlgeschlagen (" + kind + ".sb).";
+                return dl;
+            }
+
+            content = content.Trim();
+            if (!ValidateStreamerBotImportPayload(content, out string valErr))
+            {
+                dl.ErrorMessage = "Integritätsprüfung fehlgeschlagen: " + valErr;
+                return dl;
+            }
+
+            EnsurePluginDirectoryAndReadmeLink();
+            string baseDir = Path.GetFullPath(GetUpdateOutputDirectory());
+            string verDir = Path.GetFullPath(GetUpdateVersionDirectory(check.FolderName));
+            string basePrefix = baseDir.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ? baseDir : baseDir + Path.DirectorySeparatorChar;
+            if (!verDir.StartsWith(basePrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                dl.ErrorMessage = "Pfad außerhalb des Update-Ordners.";
+                return dl;
+            }
+
+            Directory.CreateDirectory(verDir);
+            string filePath = Path.GetFullPath(Path.Combine(verDir, kind + ".sb"));
+            File.WriteAllText(filePath, content, Encoding.ASCII);
+            bool copied = TryCopyToClipboard(content);
+
+            if (check.Channel == "dev" && !string.IsNullOrEmpty(check.RemoteSha))
+                CPH.SetGlobalVar(VarInstalledDevSha, check.RemoteSha, true);
+
+            dl.Success = true;
+            dl.CopiedToClipboard = copied;
+            dl.FilePath = filePath;
+            return dl;
+        }
+        catch (Exception ex)
+        {
+            dl.ErrorMessage = SanitizeLogText(ex.Message);
+            return dl;
+        }
+    }
+
+    private void TryRunScheduledUpdateCheck(string lang)
+    {
+        RewardMenuSettings s = GetLoadedSettings();
+        if (s == null || !s.CheckForUpdates) return;
+        string raw = GetGlobalStringRaw(VarLastUpdateCheckIso);
+        if (!string.IsNullOrEmpty(raw) && DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime lastUtc))
+        {
+            if ((GetUtcNow() - lastUtc).TotalHours < UpdateCheckIntervalHours) return;
+        }
+        RunUpdateCheck(lang, isManualCommand: false);
+    }
+
+    private void RunUpdateCheck(string lang, bool isManualCommand)
+    {
+        UpdateCheckResult check = PerformUpdateCheck();
+        if (!check.Success)
+        {
+            if (isManualCommand)
+                SafeSendMessage(Msg("rmMsgUpdateCheckFailed", lang).Replace("%currentVersion%", ScriptVersion));
+            return;
+        }
+        if (check.UpdateAvailable)
+        {
+            RewardMenuSettings s = GetLoadedSettings();
+            if (isManualCommand || (s != null && s.UpdateNotifyChat))
+            {
+                SafeSendMessage(Msg("rmMsgUpdateAvailable", lang)
+                    .Replace("%currentVersion%", ScriptVersion)
+                    .Replace("%latestVersion%", check.DisplayVersion)
+                    .Replace("%url%", check.ReleaseUrl));
+            }
+        }
+        else if (isManualCommand)
+        {
+            SafeSendMessage(Msg("rmMsgUpdateUpToDate", lang)
+                .Replace("%currentVersion%", ScriptVersion)
+                .Replace("%latestVersion%", check.DisplayVersion)
+                .Replace("%url%", check.ReleaseUrl));
+        }
+    }
+
+    // =========================================================================
+    // PROTECTED VIRTUAL HOOKS & PATHS
+    // =========================================================================
+    protected virtual DateTime GetUtcNow() { return DateTime.UtcNow; }
+    protected virtual string FetchLatestReleaseJson(string apiUrl, int timeoutMs)
+    {
+        byte[] data = HttpGetBoundedBytes(apiUrl, "api.github.com", "application/vnd.github+json", timeoutMs, MaxReleaseJsonBytes);
+        return data == null ? null : Encoding.UTF8.GetString(data);
+    }
+    protected virtual string DownloadImportString(string rawUrl, int timeoutMs)
+    {
+        byte[] data = HttpGetBoundedBytes(rawUrl, "raw.githubusercontent.com", "text/plain", timeoutMs, MaxImportDownloadBytes);
+        return data == null ? null : Encoding.UTF8.GetString(data);
+    }
+    protected virtual string GetPluginRootDirectory()
+    {
+        return Path.Combine(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, PluginsRootFolderName), GitHubRepoName);
+    }
+    protected virtual string GetUpdateOutputDirectory()
+    {
+        return Path.Combine(GetPluginRootDirectory(), PluginUpdatesFolderName);
+    }
+    protected virtual string GetUpdateVersionDirectory(string folderName)
+    {
+        return Path.Combine(GetUpdateOutputDirectory(), folderName);
+    }
+    protected virtual string GetDataDirectory()
+    {
+        return Path.Combine(GetPluginRootDirectory(), PluginDataFolderName);
+    }
+    private string GetSettingsFilePath() { return Path.Combine(GetDataDirectory(), PluginSettingsFileName); }
+    private string GetSettingsBackupDirectory() { return Path.Combine(GetDataDirectory(), PluginBackupsFolderName); }
+
+    private void EnsurePluginDirectoryAndReadmeLink()
+    {
+        try
+        {
+            string root = Path.GetFullPath(GetPluginRootDirectory());
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(GetDataDirectory());
+            string urlPath = Path.Combine(root, PluginReadmeUrlFallbackFileName);
+            string lnkPath = Path.Combine(root, PluginReadmeLinkFileName);
+            if (!File.Exists(lnkPath) && !File.Exists(urlPath))
+                File.WriteAllText(urlPath, "[InternetShortcut]\r\nURL=" + GitHubRepoUrl + "\r\n", new UTF8Encoding(false));
+        }
+        catch { }
+    }
+
+    // =========================================================================
+    // SETTINGS PERSISTENCE & AUTO-BACKUPS
+    // =========================================================================
+    private RewardMenuSettings GetLoadedSettings()
+    {
+        lock (SettingsLock)
+        {
+            string filePath = GetSettingsFilePath();
+            try
+            {
+                if (File.Exists(filePath))
+                {
+                    DateTime writeUtc = File.GetLastWriteTimeUtc(filePath);
+                    if (CachedSettings != null && CachedSettingsWriteUtc == writeUtc)
+                        return CachedSettings;
+
+                    string json = File.ReadAllText(filePath, Encoding.UTF8);
+                    RewardMenuSettings loaded = JsonConvert.DeserializeObject<RewardMenuSettings>(json) ?? RewardMenuSettings.CreateDefaults();
+                    loaded.Normalize();
+                    CachedSettings = loaded;
+                    CachedSettingsWriteUtc = writeUtc;
+                    return loaded;
+                }
+            }
+            catch (Exception ex)
+            {
+                CPH.LogWarn($"{LogTag} Could not read settings.json: {SanitizeLogText(ex.Message)}");
+            }
+
+            RewardMenuSettings defaults = RewardMenuSettings.CreateDefaults();
+            SaveSettingsWithBackupInternal(defaults, false);
+            return defaults;
+        }
+    }
+
+    private bool SaveSettingsWithBackup(RewardMenuSettings settings, bool createBackup = true)
+    {
+        lock (SettingsLock)
+        {
+            return SaveSettingsWithBackupInternal(settings, createBackup);
+        }
+    }
+
+    private bool SaveSettingsWithBackupInternal(RewardMenuSettings settings, bool createBackup)
+    {
+        try
+        {
+            EnsurePluginDirectoryAndReadmeLink();
+            RewardMenuSettings normalized = (settings ?? RewardMenuSettings.CreateDefaults()).Clone();
+            normalized.Normalize();
+
+            string dataDir = GetDataDirectory();
+            Directory.CreateDirectory(dataDir);
+            string filePath = GetSettingsFilePath();
+
+            if (createBackup && File.Exists(filePath))
+            {
+                try
+                {
+                    string backupDir = GetSettingsBackupDirectory();
+                    Directory.CreateDirectory(backupDir);
+                    string stamp = GetUtcNow().ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
+                    File.Copy(filePath, Path.Combine(backupDir, "settings-" + stamp + ".json"), true);
+
+                    string[] files = Directory.GetFiles(backupDir, "settings-*.json");
+                    Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                    int excess = files.Length - MaxSettingsBackups;
+                    for (int i = 0; i < excess; i++)
+                    {
+                        try { File.Delete(files[i]); } catch { }
+                    }
+                }
+                catch { }
+            }
+
+            string json = JsonConvert.SerializeObject(normalized, Formatting.Indented);
+            string tmpPath = filePath + ".tmp";
+            File.WriteAllText(tmpPath, json, new UTF8Encoding(false));
+            if (File.Exists(filePath)) File.Delete(filePath);
+            File.Move(tmpPath, filePath);
+
+            CachedSettings = normalized;
+            CachedSettingsWriteUtc = File.GetLastWriteTimeUtc(filePath);
+            CPH.SetGlobalVar(VarUpdateChannel, normalized.UpdateChannel, true);
+            CPH.SetGlobalVar(VarLanguage, normalized.Language, true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CPH.LogError($"{LogTag} Could not save settings.json: {SanitizeLogText(ex.Message)}");
+            return false;
+        }
+    }
+
+    // =========================================================================
+    // GITHUB HTTP & SECURITY HELPERS (PRIVATE REPO TOKEN SUPPORT!)
+    // =========================================================================
+    private string GetOptionalGitHubToken()
+    {
+        try
+        {
+            string envTok = Environment.GetEnvironmentVariable(GitHubTokenEnvVar);
+            if (!string.IsNullOrWhiteSpace(envTok)) return envTok.Trim();
+            string tokenFile = Path.Combine(GetDataDirectory(), GitHubTokenFileName);
+            if (File.Exists(tokenFile))
+            {
+                string raw = File.ReadAllText(tokenFile, Encoding.UTF8).Trim();
+                if (!string.IsNullOrWhiteSpace(raw)) return raw;
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    private byte[] HttpGetBoundedBytes(string url, string expectedHost, string acceptHeader, int timeoutMs, int maxBytes)
+    {
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri parsedUri) ||
+                !string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(parsedUri.Host, expectedHost, StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            var req = (HttpWebRequest)WebRequest.Create(parsedUri);
+            req.Method = "GET";
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.UserAgent = GitHubRepoName + "/" + ScriptVersion;
+            req.Accept = acceptHeader;
+
+            string token = GetOptionalGitHubToken();
+            if (!string.IsNullOrEmpty(token))
+                req.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
+
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            {
+                Uri finalUri = resp.ResponseUri;
+                if (finalUri == null || !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                    return null;
+                using (var stream = resp.GetResponseStream())
+                using (var ms = new MemoryStream())
+                {
+                    if (stream == null) return null;
+                    byte[] buf = new byte[8192];
+                    int read;
+                    int total = 0;
+                    while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        total += read;
+                        if (total > maxBytes) throw new InvalidOperationException("HTTP response exceeded max bytes.");
+                        ms.Write(buf, 0, read);
+                    }
+                    return ms.ToArray();
+                }
+            }
+        }
+        catch (WebException wex)
+        {
+            var httpResp = wex.Response as HttpWebResponse;
+            if (httpResp != null)
+            {
+                int code = (int)httpResp.StatusCode;
+                if (code == 401 || code == 403 || code == 404)
+                    CPH.LogWarn($"{LogTag} GitHub HTTP {code}: Für das private Repo '{GitHubRepoOwner}/{GitHubRepoName}' bitte ein Fine-Grained PAT (Contents: Read-only) in plugins\\{GitHubRepoName}\\data\\github_token.txt ablegen.");
+            }
+            return null;
+        }
+        catch (Exception ex)
+        {
+            CPH.LogWarn($"{LogTag} HTTP GET failed: {SanitizeLogText(ex.Message)}");
+            return null;
+        }
+    }
+
+    private bool ValidateStreamerBotImportPayload(string payload, out string error)
+    {
+        error = "";
+        try
+        {
+            byte[] raw = Convert.FromBase64String(payload);
+            if (raw.Length < 10 || raw[0] != (byte)'S' || raw[1] != (byte)'B' || raw[2] != (byte)'A' || raw[3] != (byte)'E')
+            {
+                error = "Ungültiger SBAE-Header.";
+                return false;
+            }
+            using (var input = new MemoryStream(raw, 4, raw.Length - 4))
+            using (var gz = new GZipStream(input, CompressionMode.Decompress))
+            using (var output = new MemoryStream())
+            {
+                byte[] buf = new byte[8192];
+                int read;
+                int total = 0;
+                while ((read = gz.Read(buf, 0, buf.Length)) > 0)
+                {
+                    total += read;
+                    if (total > MaxImportDecompressedBytes) { error = "Paket überschreitet Größenlimit."; return false; }
+                    output.Write(buf, 0, read);
+                }
+                JObject obj = JObject.Parse(Encoding.UTF8.GetString(output.ToArray()));
+                if (obj["data"] == null || obj["data"]["actions"] == null)
+                {
+                    error = "Keine Streamer.bot-Actions im Paket.";
+                    return false;
+                }
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private bool TryCopyToClipboard(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        try
+        {
+            var psi = new ProcessStartInfo("clip.exe")
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                CreateNoWindow = true
+            };
+            using (var proc = Process.Start(psi))
+            {
+                if (proc == null) return false;
+                proc.StandardInput.Write(text);
+                proc.StandardInput.Close();
+                proc.WaitForExit(3000);
+                return proc.ExitCode == 0;
+            }
+        }
+        catch { return false; }
+    }
+
+    // =========================================================================
+    // CHANGELOG LOADER (TAB 6)
+    // =========================================================================
+    private class ChangelogEntry
+    {
+        public string Badge { get; set; }
+        public string RefCode { get; set; }
+        public string DateText { get; set; }
+        public string Title { get; set; }
+        public string Details { get; set; }
+        public string Url { get; set; }
+    }
+
+    private List<ChangelogEntry> FetchRepositoryChangelog(string mode, out string errorMsg)
+    {
+        errorMsg = "";
+        var items = new List<ChangelogEntry>();
+        bool isDev = string.Equals(mode, "dev", StringComparison.OrdinalIgnoreCase);
+        string apiUrl = isDev ? GitHubDevCommitsListUrl : GitHubReleasesListUrl;
+
+        try
+        {
+            byte[] rawBytes = HttpGetBoundedBytes(apiUrl, "api.github.com", "application/vnd.github+json", UpdateCheckTimeoutMs, MaxChangelogJsonBytes);
+            if (rawBytes == null || rawBytes.Length == 0)
+            {
+                errorMsg = "Keine Antwort von GitHub (bei privatem Repo: data\\github_token.txt prüfen).";
+                return items;
+            }
+
+            JArray arr = JArray.Parse(Encoding.UTF8.GetString(rawBytes));
+            for (int i = 0; i < arr.Count; i++)
+            {
+                JObject obj = arr[i] as JObject;
+                if (obj == null) continue;
+
+                if (isDev)
+                {
+                    string sha = (obj["sha"] != null ? obj["sha"].ToString() : "").Trim();
+                    string shortSha = sha.Length >= 7 ? sha.Substring(0, 7) : sha;
+                    string htmlUrl = (obj["html_url"] != null ? obj["html_url"].ToString() : "").Trim();
+                    if (string.IsNullOrEmpty(htmlUrl)) htmlUrl = GitHubDevCommitsWebUrl;
+
+                    JObject commitObj = obj["commit"] as JObject;
+                    string rawMsg = commitObj != null && commitObj["message"] != null ? commitObj["message"].ToString() : "";
+                    string dateRaw = "";
+                    if (commitObj != null)
+                    {
+                        JObject authorObj = commitObj["author"] as JObject;
+                        if (authorObj != null && authorObj["date"] != null)
+                            dateRaw = authorObj["date"].ToString();
+                    }
+
+                    string[] lines = rawMsg.Replace("\r\n", "\n").Split('\n');
+                    string title = lines.Length > 0 ? lines[0].Trim() : "(ohne Nachricht)";
+                    var detailSb = new StringBuilder();
+                    for (int l = 1; l < lines.Length; l++)
+                    {
+                        string ln = lines[l].Trim();
+                        if (ln.Length == 0) continue;
+                        if (detailSb.Length > 0) detailSb.Append("\n");
+                        detailSb.Append(ln);
+                        if (detailSb.Length >= 280) break;
+                    }
+
+                    string badge = "COMMIT";
+                    string lower = title.ToLowerInvariant();
+                    if (lower.StartsWith("fix")) badge = "FIX";
+                    else if (lower.StartsWith("feat")) badge = "FEAT";
+                    else if (lower.StartsWith("refactor") || lower.StartsWith("perf")) badge = "IMPROVE";
+                    else if (lower.StartsWith("docs")) badge = "DOCS";
+                    else if (lower.StartsWith("chore")) badge = "CHORE";
+
+                    items.Add(new ChangelogEntry { Badge = badge, RefCode = shortSha, DateText = FormatIsoLocalShort(dateRaw), Title = title, Details = detailSb.ToString(), Url = htmlUrl });
+                }
+                else
+                {
+                    bool isDraft = obj["draft"] != null && obj["draft"].Value<bool>();
+                    if (isDraft) continue;
+                    string tag = (obj["tag_name"] != null ? obj["tag_name"].ToString() : "").Trim();
+                    string name = (obj["name"] != null ? obj["name"].ToString() : "").Trim();
+                    if (string.IsNullOrEmpty(name)) name = tag;
+                    string published = obj["published_at"] != null ? obj["published_at"].ToString() : "";
+                    string body = (obj["body"] != null ? obj["body"].ToString() : "").Replace("\r\n", "\n").Trim();
+                    if (body.Length > 420) body = body.Substring(0, 417).TrimEnd() + "...";
+                    string htmlUrl = (obj["html_url"] != null ? obj["html_url"].ToString() : "").Trim();
+                    if (string.IsNullOrEmpty(htmlUrl)) htmlUrl = GitHubReleasesWebUrl;
+
+                    items.Add(new ChangelogEntry { Badge = "RELEASE", RefCode = tag, DateText = FormatIsoLocalShort(published), Title = name, Details = body, Url = htmlUrl });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMsg = SanitizeLogText(ex.Message);
+        }
+        return items;
+    }
+
+    // =========================================================================
+    // PERMISSION, VERSION & STRING HELPERS
+    // =========================================================================
+    private bool HasBroadcasterPermission(out string userName)
+    {
+        userName = GetArgString("user");
+        if (string.IsNullOrEmpty(userName)) userName = GetArgString("userName");
+        if (string.IsNullOrEmpty(userName)) userName = "User";
+
+        if (ParseBoolString(GetArgString("isFromSharedChatGuest"), false))
+            return false;
+        if (ParseBoolString(GetArgString("isBroadcaster"), false) || ParseBoolString(GetArgString("broadcastUser"), false))
+            return true;
+        if (string.Equals(GetArgString("role"), "4", StringComparison.Ordinal))
+            return true;
+        string uid = GetArgString("userId");
+        string buid = GetArgString("broadcastUserId");
+        if (!string.IsNullOrEmpty(uid) && !string.IsNullOrEmpty(buid) && string.Equals(uid, buid, StringComparison.Ordinal))
+            return true;
+        try
+        {
+            var bc = CPH.TwitchGetBroadcaster();
+            if (bc != null)
+            {
+                if (!string.IsNullOrEmpty(uid) && string.Equals(uid, bc.UserId, StringComparison.Ordinal)) return true;
+                if (!string.IsNullOrEmpty(userName) && string.Equals(userName, bc.UserLogin, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private bool IsManualUpdateRateLimited()
+    {
+        string raw = GetGlobalStringRaw(VarLastManualUpdateIso);
+        if (string.IsNullOrEmpty(raw)) return false;
+        if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime dt))
+            return (GetUtcNow() - dt).TotalSeconds < ManualUpdateCooldownSeconds;
+        return false;
+    }
+
+    private string ValidateReleaseUrl(string rawUrl)
+    {
+        if (!string.IsNullOrWhiteSpace(rawUrl) && rawUrl.StartsWith(GitHubReleaseUrlPrefix, StringComparison.OrdinalIgnoreCase))
+            return rawUrl;
+        return GitHubReleasesFallbackUrl;
+    }
+
+    private string NormalizeVersionString(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        string s = raw.Trim();
+        if (s.StartsWith("v", StringComparison.OrdinalIgnoreCase)) s = s.Substring(1);
+        int dash = s.IndexOf('-');
+        if (dash > 0) s = s.Substring(0, dash);
+        return s.Trim();
+    }
+
+    private bool IsNewerVersion(string currentVer, string remoteVer)
+    {
+        string c = NormalizeVersionString(currentVer);
+        string r = NormalizeVersionString(remoteVer);
+        if (Version.TryParse(c, out Version vc) && Version.TryParse(r, out Version vr))
+            return vr > vc;
+        return false;
+    }
+
+    private string FormatIsoLocalShort(string isoUtc)
+    {
+        if (string.IsNullOrEmpty(isoUtc)) return "";
+        if (DateTime.TryParse(isoUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime parsed))
+            return parsed.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
+        return isoUtc;
+    }
+
+    private string FormatChatSafePath(string fullPath, bool isDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return "";
+        try
+        {
+            string baseDir = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory);
+            string full = Path.GetFullPath(fullPath);
+            if (full.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase))
+            {
+                string rel = full.Substring(baseDir.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                return isDirectory ? rel : rel;
+            }
+            return isDirectory ? Path.GetFileName(full) : Path.GetFileName(full);
+        }
+        catch { return ""; }
+    }
+
+    private string GetArgString(string key)
+    {
+        if (args == null) return "";
+        foreach (string k in args.Keys)
+        {
+            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase))
+                return args[k] != null ? args[k].ToString().Trim() : "";
+        }
+        return "";
+    }
+
+    private string GetGlobalStringRaw(string key)
+    {
+        try
+        {
+            string v = CPH.GetGlobalVar<string>(key, true);
+            return v != null ? v.Trim() : "";
+        }
+        catch { return ""; }
+    }
+
+    private bool ParseBoolString(string raw, bool fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        string s = raw.Trim().ToLowerInvariant();
+        if (s == "true" || s == "1" || s == "yes" || s == "on" || s == "ja") return true;
+        if (s == "false" || s == "0" || s == "no" || s == "off" || s == "nein") return false;
+        return fallback;
+    }
+
+    private string SanitizeLogText(string input)
+    {
+        if (string.IsNullOrEmpty(input)) return "";
+        string cleaned = input.Replace("\r", " ").Replace("\n", " ");
+        return cleaned.Length > 300 ? cleaned.Substring(0, 300) + "..." : cleaned;
+    }
+
+    private string SanitizeUserName(string user)
+    {
+        if (string.IsNullOrEmpty(user)) return "User";
+        string c = user.Replace("\r", "").Replace("\n", "").Trim();
+        return c.Length > 64 ? c.Substring(0, 64) : c;
+    }
+
+    private void SafeSendMessage(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        string s = message.Replace("\r", " ").Replace("\n", " ").Trim();
+        if (s.Length > MaxChatMessageLength) s = s.Substring(0, MaxChatMessageLength);
+        try { CPH.SendMessage(s, true); } catch { }
+    }
+
+    // =========================================================================
+    // MULTILINGUAL i18n SYSTEM (8 BUILT-IN LANGUAGES + CUSTOM)
+    // =========================================================================
+    private string GetStoredLanguageFast()
+    {
+        RewardMenuSettings s = GetLoadedSettings();
+        if (s != null && !string.IsNullOrWhiteSpace(s.Language))
+            return NormalizeLanguage(s.Language);
+        return "de";
+    }
+
+    private string NormalizeLanguage(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "de";
+        string s = raw.Trim().ToLowerInvariant().Replace("_", "-");
+        switch (s)
+        {
+            case "custom": return "custom";
+            case "en": return "en";
+            case "es": return "es";
+            case "fr": return "fr";
+            case "pt": case "pt-br": return "pt-br";
+            case "tr": return "tr";
+            case "nl": return "nl";
+            case "pl": return "pl";
+            default: return "de";
+        }
+    }
+
+    private string Msg(string key, string lang)
+    {
+        string norm = NormalizeLanguage(lang);
+        if (norm == "custom")
+        {
+            RewardMenuSettings s = GetLoadedSettings();
+            if (s != null && s.CustomMessages != null && s.CustomMessages.TryGetValue(key, out string cv) && !string.IsNullOrEmpty(cv))
+                return cv;
+            return GetBuiltInMessage(key, "de");
+        }
+        return GetBuiltInMessage(key, norm);
+    }
+
+    private string GetBuiltInMessage(string key, string lang)
+    {
+        if (lang == "de")
+        {
+            switch (key)
+            {
+                case "rmMsgMenuOpened": return "🎛️ Kanalpunkte-Menü geöffnet: %menu%";
+                case "rmMsgReturnedMain": return "🏠 Zurück im Hauptmenü der Kanalpunkte.";
+                case "rmMsgMenuNotFound": return "⚠️ Menü '%menu%' wurde nicht gefunden.";
+                case "rmMsgPermissionDenied": return "❌ %user%, keine Berechtigung!";
+                case "rmMsgUpdateAvailable": return "🔔 RewardMenu-Update verfügbar! Aktuell: v%currentVersion% → Neu: v%latestVersion% | %url%";
+                case "rmMsgUpdateUpToDate": return "✅ RewardMenu ist aktuell (v%currentVersion%).";
+                case "rmMsgUpdateCheckFailed": return "⚠️ Update-Prüfung fehlgeschlagen (v%currentVersion%).";
+                case "rmMsgUpdateDenied": return "❌ %user%, nur der Broadcaster darf den Update-Check ausführen!";
+                case "rmMsgUpdateDownloadSuccess": return "📦 Update v%latestVersion% gespeichert (%filePath%) & in die Zwischenablage kopiert!";
+                case "rmMsgUpdateDownloadFileOnly": return "📦 Update v%latestVersion% gespeichert unter: %filePath%";
+                case "rmMsgUpdateDownloadFailed": return "❌ Download von Update v%latestVersion% fehlgeschlagen.";
+                case "rmMsgUpdateDownloadDenied": return "❌ %user%, nur der Broadcaster darf das Update herunterladen!";
+            }
+        }
+        // English & international default fallback
+        switch (key)
+        {
+            case "rmMsgMenuOpened": return "🎛️ Channel Points submenu opened: %menu%";
+            case "rmMsgReturnedMain": return "🏠 Returned to Channel Points main menu.";
+            case "rmMsgMenuNotFound": return "⚠️ Menu '%menu%' not found.";
+            case "rmMsgPermissionDenied": return "❌ %user%, permission denied!";
+            case "rmMsgUpdateAvailable": return "🔔 RewardMenu update available! Current: v%currentVersion% → Latest: v%latestVersion% | %url%";
+            case "rmMsgUpdateUpToDate": return "✅ RewardMenu is up to date (v%currentVersion%).";
+            case "rmMsgUpdateCheckFailed": return "⚠️ Update check failed (v%currentVersion%).";
+            case "rmMsgUpdateDenied": return "❌ %user%, only the broadcaster can run the update check!";
+            case "rmMsgUpdateDownloadSuccess": return "📦 Update v%latestVersion% saved (%filePath%) & copied to clipboard!";
+            case "rmMsgUpdateDownloadFileOnly": return "📦 Update v%latestVersion% saved to: %filePath%";
+            case "rmMsgUpdateDownloadFailed": return "❌ Failed to download update v%latestVersion%.";
+            case "rmMsgUpdateDownloadDenied": return "❌ %user%, only the broadcaster can download updates!";
+            default: return "";
+        }
+    }
+
+    // =========================================================================
+    // NATIVE WPF + XAML DARK-MODE SETTINGS GUI & INTERACTIVE SIMULATOR
+    // =========================================================================
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private void ApplyDarkTitleBar(IntPtr handle)
+    {
+        try
+        {
+            if (handle == IntPtr.Zero) return;
+            int useDark = 1;
+            if (DwmSetWindowAttribute(handle, 20, ref useDark, sizeof(int)) != 0)
+                DwmSetWindowAttribute(handle, 19, ref useDark, sizeof(int));
+        }
+        catch { }
+    }
+
+    private ImageSource CreateRewardMenuWindowIcon()
+    {
+        try
+        {
+            var visual = new DrawingVisual();
+            using (DrawingContext dc = visual.RenderOpen())
+            {
+                dc.DrawRoundedRectangle(
+                    new SolidColorBrush(Color.FromRgb(28, 28, 35)),
+                    new Pen(new SolidColorBrush(Color.FromRgb(145, 70, 255)), 2.0),
+                    new Rect(2, 2, 28, 28), 6, 6);
+
+                var purpleBrush = new SolidColorBrush(Color.FromRgb(169, 112, 255));
+                var goldBrush = new SolidColorBrush(Color.FromRgb(250, 204, 21));
+                dc.DrawRoundedRectangle(goldBrush, null, new Rect(7, 9, 18, 3.2), 1.5, 1.5);
+                dc.DrawRoundedRectangle(purpleBrush, null, new Rect(7, 14.5, 18, 3.2), 1.5, 1.5);
+                dc.DrawRoundedRectangle(purpleBrush, null, new Rect(7, 20, 12, 3.2), 1.5, 1.5);
+            }
+            var bmp = new RenderTargetBitmap(32, 32, 96, 96, PixelFormats.Pbgra32);
+            bmp.Render(visual);
+            bmp.Freeze();
+            return bmp;
+        }
+        catch { return null; }
+    }
+
+    private void RunSettingsGuiThread()
+    {
+        try
+        {
+            Window win = BuildSettingsWindow();
+            lock (UiLock) { ActiveSettingsWindow = win; }
+            win.Closed += delegate
+            {
+                lock (UiLock) { if (ActiveSettingsWindow == win) ActiveSettingsWindow = null; }
+                Dispatcher.CurrentDispatcher.InvokeShutdown();
+            };
+            win.Show();
+            Dispatcher.Run();
+        }
+        catch (Exception ex)
+        {
+            CPH.LogError($"{LogTag} WPF Settings GUI error: {SanitizeLogText(ex.Message)}");
+        }
+    }
+
+    private string BuildSettingsXaml()
+    {
+        return @"<Window xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+        xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
+        Title=""Reward Menu Controller""
+        Width=""1120"" Height=""730"" MinWidth=""1020"" MinHeight=""660""
+        WindowStartupLocation=""CenterScreen""
+        Background=""#1C1C23"" Foreground=""#F0F0F8"" FontFamily=""Segoe UI"" FontSize=""13"">
+  <Window.Resources>
+    <SolidColorBrush x:Key=""BgBar"" Color=""#16161C""/>
+    <SolidColorBrush x:Key=""BgNav"" Color=""#191920""/>
+    <SolidColorBrush x:Key=""BgCard"" Color=""#23232D""/>
+    <SolidColorBrush x:Key=""BgInput"" Color=""#17171E""/>
+    <SolidColorBrush x:Key=""BorderSubtle"" Color=""#323242""/>
+    <SolidColorBrush x:Key=""BorderInput"" Color=""#3A3A4C""/>
+    <SolidColorBrush x:Key=""TextMuted"" Color=""#9A9AB0""/>
+
+    <Style x:Key=""CardStyle"" TargetType=""Border"">
+      <Setter Property=""Background"" Value=""{StaticResource BgCard}""/>
+      <Setter Property=""BorderBrush"" Value=""{StaticResource BorderSubtle}""/>
+      <Setter Property=""BorderThickness"" Value=""1""/>
+      <Setter Property=""CornerRadius"" Value=""8""/>
+      <Setter Property=""Padding"" Value=""16,14""/>
+    </Style>
+    <Style x:Key=""CardTitleStyle"" TargetType=""TextBlock"">
+      <Setter Property=""Foreground"" Value=""#D7C2FF""/>
+      <Setter Property=""FontWeight"" Value=""Bold""/>
+      <Setter Property=""FontSize"" Value=""12.5""/>
+      <Setter Property=""Margin"" Value=""0,0,0,8""/>
+    </Style>
+    <Style x:Key=""HintStyle"" TargetType=""TextBlock"">
+      <Setter Property=""Foreground"" Value=""{StaticResource TextMuted}""/>
+      <Setter Property=""FontSize"" Value=""11.5""/>
+      <Setter Property=""TextWrapping"" Value=""Wrap""/>
+    </Style>
+    <Style x:Key=""DarkTextBox"" TargetType=""TextBox"">
+      <Setter Property=""Background"" Value=""{StaticResource BgInput}""/>
+      <Setter Property=""Foreground"" Value=""#F4F4FC""/>
+      <Setter Property=""CaretBrush"" Value=""#A970FF""/>
+      <Setter Property=""BorderBrush"" Value=""{StaticResource BorderInput}""/>
+      <Setter Property=""BorderThickness"" Value=""1""/>
+      <Setter Property=""Padding"" Value=""8,5""/>
+      <Setter Property=""VerticalContentAlignment"" Value=""Center""/>
+      <Setter Property=""Template"">
+        <Setter.Value>
+          <ControlTemplate TargetType=""TextBox"">
+            <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""5"">
+              <ScrollViewer x:Name=""PART_ContentHost"" Margin=""0""/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property=""IsKeyboardFocused"" Value=""True"">
+                <Setter TargetName=""bd"" Property=""BorderBrush"" Value=""#9146FF""/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key=""DarkButton"" TargetType=""Button"">
+      <Setter Property=""Background"" Value=""#2A2A38""/>
+      <Setter Property=""Foreground"" Value=""#ECECF5""/>
+      <Setter Property=""BorderBrush"" Value=""#424256""/>
+      <Setter Property=""BorderThickness"" Value=""1""/>
+      <Setter Property=""Padding"" Value=""12,7""/>
+      <Setter Property=""FontWeight"" Value=""SemiBold""/>
+      <Setter Property=""Cursor"" Value=""Hand""/>
+      <Setter Property=""Template"">
+        <Setter.Value>
+          <ControlTemplate TargetType=""Button"">
+            <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""6"" Padding=""{TemplateBinding Padding}"">
+              <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property=""IsMouseOver"" Value=""True"">
+                <Setter TargetName=""bd"" Property=""Background"" Value=""#353548""/>
+                <Setter TargetName=""bd"" Property=""BorderBrush"" Value=""#5A5A74""/>
+              </Trigger>
+              <Trigger Property=""IsEnabled"" Value=""False""><Setter Property=""Opacity"" Value=""0.5""/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key=""PrimaryButton"" TargetType=""Button"" BasedOn=""{StaticResource DarkButton}"">
+      <Setter Property=""Background"" Value=""#9146FF""/>
+      <Setter Property=""BorderBrush"" Value=""#A970FF""/>
+      <Setter Property=""Foreground"" Value=""#FFFFFF""/>
+    </Style>
+    <Style x:Key=""GreenButton"" TargetType=""Button"" BasedOn=""{StaticResource DarkButton}"">
+      <Setter Property=""Background"" Value=""#153827""/>
+      <Setter Property=""BorderBrush"" Value=""#22C55E""/>
+      <Setter Property=""Foreground"" Value=""#86EFAC""/>
+    </Style>
+    <Style x:Key=""AmberButton"" TargetType=""Button"" BasedOn=""{StaticResource DarkButton}"">
+      <Setter Property=""Background"" Value=""#3A2B12""/>
+      <Setter Property=""BorderBrush"" Value=""#B47409""/>
+      <Setter Property=""Foreground"" Value=""#FBBF24""/>
+    </Style>
+    <Style x:Key=""DangerButton"" TargetType=""Button"" BasedOn=""{StaticResource DarkButton}"">
+      <Setter Property=""Background"" Value=""#36191F""/>
+      <Setter Property=""BorderBrush"" Value=""#8E2A36""/>
+      <Setter Property=""Foreground"" Value=""#F87171""/>
+    </Style>
+    <Style x:Key=""NavButton"" TargetType=""Button"">
+      <Setter Property=""Background"" Value=""Transparent""/>
+      <Setter Property=""Foreground"" Value=""#9A9AB0""/>
+      <Setter Property=""BorderBrush"" Value=""Transparent""/>
+      <Setter Property=""BorderThickness"" Value=""0,0,0,3""/>
+      <Setter Property=""Padding"" Value=""13,10""/>
+      <Setter Property=""FontSize"" Value=""13""/>
+      <Setter Property=""FontWeight"" Value=""Medium""/>
+      <Setter Property=""Cursor"" Value=""Hand""/>
+      <Setter Property=""Template"">
+        <Setter.Value>
+          <ControlTemplate TargetType=""Button"">
+            <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" Padding=""{TemplateBinding Padding}"">
+              <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType=""CheckBox"">
+      <Setter Property=""Foreground"" Value=""#E8E8F4""/>
+      <Setter Property=""Cursor"" Value=""Hand""/>
+      <Setter Property=""Template"">
+        <Setter.Value>
+          <ControlTemplate TargetType=""CheckBox"">
+            <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
+              <Border x:Name=""box"" Width=""16"" Height=""16"" CornerRadius=""4"" Background=""#17171E"" BorderBrush=""#4A4A62"" BorderThickness=""1.5"" Margin=""0,0,8,0"" VerticalAlignment=""Center"">
+                <TextBlock x:Name=""chk"" Text=""✓"" Foreground=""#FFFFFF"" FontSize=""11"" FontWeight=""Bold"" HorizontalAlignment=""Center"" VerticalAlignment=""Center"" Visibility=""Collapsed""/>
+              </Border>
+              <ContentPresenter VerticalAlignment=""Center""/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property=""IsChecked"" Value=""True"">
+                <Setter TargetName=""box"" Property=""Background"" Value=""#9146FF""/>
+                <Setter TargetName=""box"" Property=""BorderBrush"" Value=""#A970FF""/>
+                <Setter TargetName=""chk"" Property=""Visibility"" Value=""Visible""/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType=""RadioButton"">
+      <Setter Property=""Foreground"" Value=""#F0F0F8""/>
+      <Setter Property=""Cursor"" Value=""Hand""/>
+      <Setter Property=""Template"">
+        <Setter.Value>
+          <ControlTemplate TargetType=""RadioButton"">
+            <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
+              <Border x:Name=""outer"" Width=""16"" Height=""16"" CornerRadius=""8"" Background=""#17171E"" BorderBrush=""#50506A"" BorderThickness=""1.5"" Margin=""0,0,8,0"" VerticalAlignment=""Center"">
+                <Ellipse x:Name=""dot"" Width=""7"" Height=""7"" Fill=""#A970FF"" Visibility=""Collapsed""/>
+              </Border>
+              <ContentPresenter VerticalAlignment=""Center""/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property=""IsChecked"" Value=""True"">
+                <Setter TargetName=""outer"" Property=""BorderBrush"" Value=""#9146FF""/>
+                <Setter TargetName=""dot"" Property=""Visibility"" Value=""Visible""/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType=""ComboBoxItem"">
+      <Setter Property=""Background"" Value=""#1C1C26""/>
+      <Setter Property=""Foreground"" Value=""#F0F0F8""/>
+      <Setter Property=""Padding"" Value=""10,6""/>
+      <Setter Property=""Template"">
+        <Setter.Value>
+          <ControlTemplate TargetType=""ComboBoxItem"">
+            <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" Padding=""{TemplateBinding Padding}""><ContentPresenter/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property=""IsHighlighted"" Value=""True""><Setter TargetName=""bd"" Property=""Background"" Value=""#342652""/></Trigger>
+              <Trigger Property=""IsSelected"" Value=""True""><Setter TargetName=""bd"" Property=""Background"" Value=""#9146FF""/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key=""DarkComboBox"" TargetType=""ComboBox"">
+      <Setter Property=""Background"" Value=""#17171E""/>
+      <Setter Property=""Foreground"" Value=""#F4F4FC""/>
+      <Setter Property=""Template"">
+        <Setter.Value>
+          <ControlTemplate TargetType=""ComboBox"">
+            <Grid>
+              <ToggleButton Focusable=""False"" IsChecked=""{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"" ClickMode=""Press"">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType=""ToggleButton"">
+                    <Border Background=""#17171E"" BorderBrush=""#3A3A4C"" BorderThickness=""1"" CornerRadius=""5"">
+                      <DockPanel><TextBlock DockPanel.Dock=""Right"" Text=""▾"" Foreground=""#A970FF"" VerticalAlignment=""Center"" Margin=""0,0,10,0""/><Border/></DockPanel>
+                    </Border>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter IsHitTestVisible=""False"" Content=""{TemplateBinding SelectionBoxItem}"" Margin=""10,0,26,0"" VerticalAlignment=""Center""/>
+              <Popup Name=""Popup"" Placement=""Bottom"" IsOpen=""{TemplateBinding IsDropDownOpen}"" AllowsTransparency=""True"" Focusable=""False"">
+                <Border Background=""#1C1C26"" BorderBrush=""#4A4A62"" BorderThickness=""1"" CornerRadius=""6"" Margin=""0,3,0,0"" MinWidth=""{TemplateBinding ActualWidth}"" MaxHeight=""240"">
+                  <ScrollViewer VerticalScrollBarVisibility=""Auto""><StackPanel IsItemsHost=""True""/></ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType=""ListBoxItem"">
+      <Setter Property=""Background"" Value=""Transparent""/>
+      <Setter Property=""Foreground"" Value=""#DCDCEB""/>
+      <Setter Property=""Padding"" Value=""8,6""/>
+      <Setter Property=""Template"">
+        <Setter.Value>
+          <ControlTemplate TargetType=""ListBoxItem"">
+            <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" CornerRadius=""4"" Padding=""{TemplateBinding Padding}"" Margin=""2,1""><ContentPresenter/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property=""IsMouseOver"" Value=""True""><Setter TargetName=""bd"" Property=""Background"" Value=""#28243A""/></Trigger>
+              <Trigger Property=""IsSelected"" Value=""True""><Setter TargetName=""bd"" Property=""Background"" Value=""#3A2662""/><Setter Property=""Foreground"" Value=""#FFFFFF""/><Setter Property=""FontWeight"" Value=""SemiBold""/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType=""ScrollBar"">
+      <Setter Property=""Width"" Value=""8""/>
+      <Setter Property=""MinWidth"" Value=""8""/>
+      <Setter Property=""Template"">
+        <Setter.Value>
+          <ControlTemplate TargetType=""ScrollBar"">
+            <Grid Background=""#15151C"">
+              <Track x:Name=""PART_Track"" IsDirectionReversed=""True"">
+                <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType=""Thumb""><Border Background=""#3A3A50"" CornerRadius=""4"" Margin=""1""/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+              </Track>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+
+  <DockPanel LastChildFill=""True"">
+    <!-- HEADER -->
+    <Border DockPanel.Dock=""Top"" Background=""{StaticResource BgBar}"" BorderBrush=""{StaticResource BorderSubtle}"" BorderThickness=""0,0,0,1"" Padding=""18,10"">
+      <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
+        <TextBlock Text=""🎛️ Reward Menu Controller"" FontSize=""15"" FontWeight=""Bold"" Foreground=""#F5F5FF"" VerticalAlignment=""Center""/>
+        <Border Background=""#2E2248"" BorderBrush=""#6B3FA0"" BorderThickness=""1"" CornerRadius=""10"" Padding=""9,2"" Margin=""12,0,0,0"" VerticalAlignment=""Center"">
+          <TextBlock x:Name=""TxtVerBadge"" Text=""v1.0.0-dev"" Foreground=""#C49BFF"" FontSize=""11"" FontWeight=""Bold""/>
+        </Border>
+        <Border x:Name=""BdChanBadge"" Background=""#3A2B12"" BorderBrush=""#B47409"" BorderThickness=""1"" CornerRadius=""10"" Padding=""9,2"" Margin=""8,0,0,0"" VerticalAlignment=""Center"">
+          <TextBlock x:Name=""TxtChanBadge"" Text=""CHANNEL: DEV"" Foreground=""#FBBF24"" FontSize=""11"" FontWeight=""Bold""/>
+        </Border>
+      </StackPanel>
+    </Border>
+
+    <!-- NAV TABS -->
+    <Border DockPanel.Dock=""Top"" Background=""{StaticResource BgNav}"" BorderBrush=""{StaticResource BorderSubtle}"" BorderThickness=""0,0,0,1"" Padding=""12,0"">
+      <StackPanel Orientation=""Horizontal"">
+        <Button x:Name=""NavBtn0"" Content=""1. Menüs &amp; Struktur"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn1"" Content=""2. Menü-Simulator"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn2"" Content=""3. Sprache &amp; Texte"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn3"" Content=""4. Update &amp; Kanal"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn4"" Content=""5. System &amp; Status"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn5"" Content=""6. Changelog"" Style=""{StaticResource NavButton}""/>
+      </StackPanel>
+    </Border>
+
+    <!-- FOOTER -->
+    <Border DockPanel.Dock=""Bottom"" Background=""{StaticResource BgBar}"" BorderBrush=""{StaticResource BorderSubtle}"" BorderThickness=""0,1,0,0"" Padding=""18,10"">
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""Auto""/></Grid.ColumnDefinitions>
+        <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
+          <Ellipse Width=""8"" Height=""8"" Fill=""#22C55E"" Margin=""0,0,8,0""/>
+          <TextBlock x:Name=""TxtStatus"" Text=""Bereit"" Foreground=""{StaticResource TextMuted}"" FontSize=""12"" VerticalAlignment=""Center""/>
+        </StackPanel>
+        <StackPanel Grid.Column=""1"" Orientation=""Horizontal"">
+          <Button x:Name=""BtnDefaults"" Content=""Standardwerte"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
+          <Button x:Name=""BtnCancel"" Content=""Abbrechen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
+          <Button x:Name=""BtnSave"" Content=""💾 Speichern"" Style=""{StaticResource PrimaryButton}"" MinWidth=""125""/>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- CONTENT -->
+    <Grid Margin=""18,16"">
+      <!-- TAB 1: MENÜS & STRUKTUR -->
+      <Grid x:Name=""TabPanel0"" Visibility=""Visible"">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width=""380""/>
+          <ColumnDefinition Width=""16""/>
+          <ColumnDefinition Width=""*""/>
+        </Grid.ColumnDefinitions>
+
+        <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
+          <DockPanel LastChildFill=""True"">
+            <StackPanel DockPanel.Dock=""Top"">
+              <TextBlock Text=""🏠 HAUPTMENÜ &amp; OPTIONEN"" Style=""{StaticResource CardTitleStyle}""/>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+              <CheckBox x:Name=""ChkEnabled"" Content=""Reward-Menü-Controller aktivieren"" Margin=""0,0,0,8""/>
+              <TextBlock Text=""Hauptmenü-Gruppen (kommagetrennt)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
+              <TextBox x:Name=""TxtMainGroups"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
+              <TextBlock Text=""Zusätzliche Haupt-Titel (optional)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
+              <TextBox x:Name=""TxtMainTitles"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
+              <TextBlock Text=""Zurück-Button Reward-Titel"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,2""/>
+              <TextBox x:Name=""TxtBackTitle"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
+              <CheckBox x:Name=""ChkOnlyOwned"" Content=""Nur Streamer.bot-Rewards (IsOurs) schalten"" Margin=""0,0,0,6""/>
+              <CheckBox x:Name=""ChkOnlyKnown"" Content=""Unbekannte/fremde Rewards unberührt lassen"" Margin=""0,0,0,6""/>
+              <CheckBox x:Name=""ChkNotifySwitch"" Content=""Menüwechsel im Twitch-Chat melden"" Margin=""0,0,0,6""/>
+              <CheckBox x:Name=""ChkAutoRefund"" Content=""Navigations-Rewards (Menü/Zurück) erstatten"" Margin=""0,0,0,10""/>
+
+              <DockPanel Margin=""0,4,0,6"">
+                <TextBlock Text=""📂 SUBMENÜS"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
+                <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"">
+                  <Button x:Name=""BtnAddSub"" Content=""+ Neu"" Style=""{StaticResource PrimaryButton}"" Padding=""8,3"" Margin=""0,0,6,0""/>
+                  <Button x:Name=""BtnDelSub"" Content=""🗑️"" Style=""{StaticResource DangerButton}"" Padding=""8,3""/>
+                </StackPanel>
+              </DockPanel>
+            </StackPanel>
+            <ListBox x:Name=""ListSubmenus"" Background=""#17171E"" Foreground=""#E8E8F4"" BorderBrush=""#323242"" BorderThickness=""1""/>
+          </DockPanel>
+        </Border>
+
+        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
+          <DockPanel LastChildFill=""False"">
+            <StackPanel DockPanel.Dock=""Top"">
+              <TextBlock Text=""✏️ SUBMENÜ BEARBEITEN"" Style=""{StaticResource CardTitleStyle}""/>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+
+              <Grid Margin=""0,0,0,10"">
+                <Grid.ColumnDefinitions><ColumnDefinition Width=""180""/><ColumnDefinition Width=""12""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
+                <StackPanel Grid.Column=""0""><TextBlock Text=""Menü-ID (eindeutig)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/><TextBox x:Name=""TxtSubId"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas""/></StackPanel>
+                <StackPanel Grid.Column=""2""><TextBlock Text=""Anzeigename"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/><TextBox x:Name=""TxtSubName"" Style=""{StaticResource DarkTextBox}""/></StackPanel>
+              </Grid>
+
+              <TextBlock Text=""Eintritts-Reward Titel (welcher Twitch-Reward öffnet dieses Submenü?)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/>
+              <TextBox x:Name=""TxtSubEntry"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
+
+              <TextBlock Text=""Ziel-Gruppen im Submenü (kommagetrennt, z. B. [OCARINA])"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/>
+              <TextBox x:Name=""TxtSubGroups"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
+
+              <TextBlock Text=""Zusätzliche Ziel-Reward-Titel (optional, kommagetrennt)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/>
+              <TextBox x:Name=""TxtSubTitles"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
+
+              <TextBlock Text=""Übergeordnetes Menü-ID (leer = Hauptmenü, oder ID eines Eltern-Submenüs)"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,3""/>
+              <TextBox x:Name=""TxtSubParent"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" Margin=""0,0,0,12""/>
+
+              <StackPanel Orientation=""Horizontal"" Margin=""0,0,0,14"">
+                <CheckBox x:Name=""ChkSubBack"" Content=""„Zurück“-Button anzeigen"" Margin=""0,0,18,0""/>
+                <CheckBox x:Name=""ChkSubKeepMain"" Content=""Hauptmenü zusätzlich sichtbar lassen""/>
+              </StackPanel>
+
+              <Button x:Name=""BtnApplySub"" Content=""✅ Submenü-Änderungen übernehmen"" Style=""{StaticResource GreenButton}"" HorizontalAlignment=""Left""/>
+            </StackPanel>
+
+            <Border DockPanel.Dock=""Bottom"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"">
+              <TextBlock Text=""💡 Tipp: Wechsle danach einfach in Tab 2 (Menü-Simulator), lade deine echten Streamer.bot-Rewards und klicke dich wie ein Zuschauer durch alle Menüs — komplett ohne Live-Auswirkung im Trockenlauf!"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
+            </Border>
+          </DockPanel>
+        </Border>
+      </Grid>
+
+      <!-- TAB 2: INTERAKTIVER MENÜ-SIMULATOR (MIT ECHTEN STREAMER.BOT REWARDS) -->
+      <Grid x:Name=""TabPanel1"" Visibility=""Collapsed"">
+        <Grid.RowDefinitions>
+          <RowDefinition Height=""Auto""/>
+          <RowDefinition Height=""12""/>
+          <RowDefinition Height=""*""/>
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row=""0"" Style=""{StaticResource CardStyle}"" Padding=""12,10"">
+          <DockPanel>
+            <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
+              <RadioButton x:Name=""RbSimDry"" GroupName=""SimMode"" Content=""🧪 Trockenlauf (sicher)"" IsChecked=""True"" Margin=""0,0,12,0""/>
+              <RadioButton x:Name=""RbSimLive"" GroupName=""SimMode"" Content=""⚡ Live auf Twitch schalten"" Foreground=""#FBBF24"" Margin=""0,0,14,0""/>
+              <Button x:Name=""BtnSimLoad"" Content=""🔄 Echte Rewards aus Streamer.bot laden"" Style=""{StaticResource PrimaryButton}"" Padding=""10,5"" Margin=""0,0,6,0""/>
+              <Button x:Name=""BtnSimReset"" Content=""🏠 Hauptmenü"" Style=""{StaticResource DarkButton}"" Padding=""10,5""/>
+            </StackPanel>
+            <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
+              <TextBlock Text=""📍 Aktuelles Menü:"" Foreground=""#9A9AB0"" VerticalAlignment=""Center"" Margin=""0,0,8,0""/>
+              <TextBlock x:Name=""TxtSimBreadcrumb"" Text=""🏠 Hauptmenü"" Foreground=""#C49BFF"" FontWeight=""Bold"" FontSize=""14"" VerticalAlignment=""Center""/>
+            </StackPanel>
+          </DockPanel>
+        </Border>
+
+        <Grid Grid.Row=""2"">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width=""*""/>
+            <ColumnDefinition Width=""16""/>
+            <ColumnDefinition Width=""380""/>
+          </Grid.ColumnDefinitions>
+
+          <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
+            <DockPanel LastChildFill=""True"">
+              <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,8"">
+                <TextBlock Text=""🎮 TWITCH-KANALPUNKTE VORSCHAU (KLICKBAR!)"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
+                <TextBlock x:Name=""TxtSimCount"" DockPanel.Dock=""Right"" Text=""0 Rewards geladen"" Style=""{StaticResource HintStyle}"" HorizontalAlignment=""Right"" VerticalAlignment=""Center""/>
+              </DockPanel>
+              <Border DockPanel.Dock=""Top"" Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+              <ScrollViewer VerticalScrollBarVisibility=""Auto"">
+                <WrapPanel x:Name=""PnlSimTiles""/>
+              </ScrollViewer>
+            </DockPanel>
+          </Border>
+
+          <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
+            <DockPanel LastChildFill=""True"">
+              <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,8"">
+                <TextBlock Text=""📋 SIMULATIONS-PROTOKOLL &amp; GRUPPEN"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
+                <Button x:Name=""BtnSimShowAll"" DockPanel.Dock=""Right"" Content=""📊 Alle Gruppen"" Style=""{StaticResource DarkButton}"" Padding=""8,3"" HorizontalAlignment=""Right""/>
+              </DockPanel>
+              <Border DockPanel.Dock=""Top"" Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+              <ScrollViewer VerticalScrollBarVisibility=""Auto"">
+                <TextBlock x:Name=""TxtSimLog"" Text=""Klicke oben auf „Echte Rewards aus Streamer.bot laden“, um deine Kanalpunkte-Rewards zu importieren und interaktiv durch die Menüs zu navigieren."" Foreground=""#DCDCEB"" FontFamily=""Consolas"" FontSize=""11.5"" TextWrapping=""Wrap"" LineHeight=""18""/>
+              </ScrollViewer>
+            </DockPanel>
+          </Border>
+        </Grid>
+      </Grid>
+
+      <!-- TAB 3: SPRACHE & TEXTE -->
+      <Grid x:Name=""TabPanel2"" Visibility=""Collapsed"">
+        <Grid.RowDefinitions><RowDefinition Height=""Auto""/><RowDefinition Height=""12""/><RowDefinition Height=""*""/></Grid.RowDefinitions>
+        <Border Grid.Row=""0"" Style=""{StaticResource CardStyle}"" Padding=""14,10"">
+          <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
+            <TextBlock Text=""🌐 Aktive Sprache:"" VerticalAlignment=""Center"" FontWeight=""SemiBold"" Margin=""0,0,10,0""/>
+            <ComboBox x:Name=""CmbLang"" Width=""170"" Style=""{StaticResource DarkComboBox}""/>
+            <Button x:Name=""BtnLoadTemplate"" Content=""📋 Vorlage in Custom übernehmen"" Style=""{StaticResource DarkButton}"" Margin=""12,0,8,0""/>
+            <Button x:Name=""BtnResetTexts"" Content=""↺ Zurücksetzen"" Style=""{StaticResource DarkButton}""/>
+          </StackPanel>
+        </Border>
+        <Grid Grid.Row=""2"">
+          <Grid.ColumnDefinitions><ColumnDefinition Width=""280""/><ColumnDefinition Width=""14""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
+          <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"" Padding=""10"">
+            <DockPanel><TextBlock DockPanel.Dock=""Top"" Text=""📝 NACHRICHTEN (12)"" Style=""{StaticResource CardTitleStyle}""/><ListBox x:Name=""ListMsgs"" Background=""#17171E"" Foreground=""#E8E8F4"" BorderBrush=""#323242"" BorderThickness=""1""/></DockPanel>
+          </Border>
+          <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
+            <DockPanel LastChildFill=""False"">
+              <StackPanel DockPanel.Dock=""Top"">
+                <TextBlock x:Name=""LblEditKey"" Text=""Text bearbeiten:"" Style=""{StaticResource CardTitleStyle}""/>
+                <TextBox x:Name=""TxtMsgEditor"" Style=""{StaticResource DarkTextBox}"" AcceptsReturn=""True"" TextWrapping=""Wrap"" Height=""90"" VerticalContentAlignment=""Top"" Margin=""0,0,0,10""/>
+                <WrapPanel x:Name=""PnlTokens"" Margin=""0,0,0,12""/>
+              </StackPanel>
+              <Border DockPanel.Dock=""Bottom"" Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"">
+                <StackPanel>
+                  <TextBlock Text=""💬 LIVE-CHAT-VORSCHAU"" Foreground=""#A970FF"" FontSize=""11"" FontWeight=""Bold"" Margin=""0,0,0,4""/>
+                  <TextBlock x:Name=""TxtChatPreview"" Foreground=""#F0F0F8"" FontSize=""12.5"" TextWrapping=""Wrap""/>
+                </StackPanel>
+              </Border>
+            </DockPanel>
+          </Border>
+        </Grid>
+      </Grid>
+
+      <!-- TAB 4: UPDATE & KANAL -->
+      <Grid x:Name=""TabPanel3"" Visibility=""Collapsed"">
+        <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""16""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
+        <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
+          <StackPanel>
+            <TextBlock Text=""📡 UPDATE-KANAL &amp; PRIVATES REPO"" Style=""{StaticResource CardTitleStyle}""/>
+            <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+            <Border x:Name=""BdChanStable"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1.5"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,10"">
+              <StackPanel><RadioButton x:Name=""RbChanStable"" GroupName=""UpdateChan"" Content=""📦 Stable (GitHub-Releases)"" FontWeight=""SemiBold""/><TextBlock Text=""Stabile Releases von main."" Style=""{StaticResource HintStyle}"" Margin=""24,4,0,0""/></StackPanel>
+            </Border>
+            <Border x:Name=""BdChanDev"" Background=""#17171E"" BorderBrush=""#9146FF"" BorderThickness=""1.5"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,14"">
+              <StackPanel><RadioButton x:Name=""RbChanDev"" GroupName=""UpdateChan"" Content=""🧪 Dev / Beta (dev-Branch)"" FontWeight=""SemiBold""/><TextBlock Text=""Neueste Builds direkt vom dev-Branch."" Style=""{StaticResource HintStyle}"" Margin=""24,4,0,0""/></StackPanel>
+            </Border>
+            <CheckBox x:Name=""ChkAutoUpd"" Content=""Automatisch auf Updates prüfen (alle 24h)"" Margin=""0,0,0,10""/>
+            <CheckBox x:Name=""ChkNotifyChat"" Content=""Bei neuem Update im Twitch-Chat benachrichtigen"" Margin=""0,0,0,14""/>
+            <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""10,8"">
+              <TextBlock Text=""🔑 Privates Repository: Für automatische Updates &amp; Changelog ein GitHub PAT (Contents: Read-only) in plugins\sbot_rewardmenu\data\github_token.txt ablegen."" Style=""{StaticResource HintStyle}"" LineHeight=""17""/>
+            </Border>
+          </StackPanel>
+        </Border>
+        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
+          <DockPanel LastChildFill=""False"">
+            <StackPanel DockPanel.Dock=""Top"">
+              <TextBlock Text=""🚀 UPDATE-STEUERUNG"" Style=""{StaticResource CardTitleStyle}""/>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
+                <StackPanel>
+                  <TextBlock Text=""Installierte Version:"" Style=""{StaticResource HintStyle}""/>
+                  <TextBlock x:Name=""TxtUpdBannerVer"" Text=""v1.0.0-dev (DEV)"" FontSize=""15"" FontWeight=""Bold"" Foreground=""#C49BFF"" Margin=""0,2,0,4""/>
+                  <TextBlock x:Name=""TxtUpdResult"" Text=""Bereit für Update-Prüfung."" Foreground=""#D0D0E4"" FontSize=""12"" TextWrapping=""Wrap""/>
+                </StackPanel>
+              </Border>
+              <Button x:Name=""BtnCheckUpd"" Content=""🔍 Jetzt auf Updates prüfen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,0,8""/>
+              <Button x:Name=""BtnDlUpd"" Content=""⬇️ Update herunterladen (update.sb)"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,0,8""/>
+              <Button x:Name=""BtnRollback"" Content=""⏪ Rollback auf letztes Stable-Release"" Style=""{StaticResource AmberButton}"" Margin=""0,0,0,8""/>
+              <Button x:Name=""BtnOpenUpdDir"" Content=""📂 Update-Ordner öffnen"" Style=""{StaticResource DarkButton}""/>
+            </StackPanel>
+            <TextBlock DockPanel.Dock=""Bottom"" Text=""Ablage: plugins\sbot_rewardmenu\updates\&lt;ver|dev-sha&gt;\update.sb"" Style=""{StaticResource HintStyle}""/>
+          </DockPanel>
+        </Border>
+      </Grid>
+
+      <!-- TAB 5: SYSTEM & STATUS -->
+      <Grid x:Name=""TabPanel4"" Visibility=""Collapsed"">
+        <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""16""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
+        <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
+          <DockPanel LastChildFill=""False"">
+            <StackPanel DockPanel.Dock=""Top"">
+              <TextBlock Text=""⚙️ ABLAGE &amp; EINRICHTUNG"" Style=""{StaticResource CardTitleStyle}""/>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
+                <TextBlock Text=""📌 Einrichtung in Streamer.bot (1 Trigger reicht!):&#10;Die Action '[RewardMenu] Auto-Router' lauscht auf Twitch → Channel Reward Redemption und schaltet automatisch bei jedem konfigurierten Eintritts-Reward oder 'Zurück' das Menü um.&#10;&#10;💾 settings.json: plugins\sbot_rewardmenu\data\settings.json&#10;🔑 Token (privat): plugins\sbot_rewardmenu\data\github_token.txt"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
+              </Border>
+            </StackPanel>
+            <Grid DockPanel.Dock=""Bottom"">
+              <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""10""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
+              <Button x:Name=""BtnOpenPluginDir"" Grid.Column=""0"" Content=""📁 Plugin-Ordner öffnen"" Style=""{StaticResource DarkButton}""/>
+              <Button x:Name=""BtnOpenDataDir"" Grid.Column=""2"" Content=""🔑 Data / Token-Ordner öffnen"" Style=""{StaticResource DarkButton}""/>
+            </Grid>
+          </DockPanel>
+        </Border>
+        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
+          <DockPanel LastChildFill=""False"">
+            <StackPanel DockPanel.Dock=""Top"">
+              <DockPanel Margin=""0,0,0,8"">
+                <TextBlock Text=""📡 LIVE-STATUS &amp; NOTFALL-STEUERUNG"" Foreground=""#D7C2FF"" FontWeight=""Bold"" FontSize=""12.5"" VerticalAlignment=""Center""/>
+                <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
+                  <Ellipse x:Name=""EllLiveDot"" Width=""8"" Height=""8"" Fill=""#22C55E"" Margin=""0,0,6,0""/>
+                  <TextBlock x:Name=""TxtLiveBadge"" Text=""HAUPTMENÜ"" Foreground=""#4ADE80"" FontSize=""11.5"" FontWeight=""Bold""/>
+                </StackPanel>
+              </DockPanel>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,14"">
+                <TextBlock x:Name=""TxtLiveBox"" Foreground=""#E8E8F4"" FontSize=""12.5"" TextWrapping=""Wrap"" LineHeight=""20""/>
+              </Border>
+              <Button x:Name=""BtnForceMain"" Content=""🏠 Live auf Hauptmenü zurücksetzen"" Style=""{StaticResource AmberButton}"" Margin=""0,0,0,9""/>
+            </StackPanel>
+            <TextBlock DockPanel.Dock=""Bottom"" Text=""Hinweis: Änderungen werden nach Klick auf „Speichern“ sofort von allen laufenden Actions übernommen."" Style=""{StaticResource HintStyle}""/>
+          </DockPanel>
+        </Border>
+      </Grid>
+
+      <!-- TAB 6: CHANGELOG -->
+      <Grid x:Name=""TabPanel5"" Visibility=""Collapsed"">
+        <Border Style=""{StaticResource CardStyle}"">
+          <DockPanel LastChildFill=""True"">
+            <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,8"">
+              <TextBlock Text=""📜 LETZTE FIXES &amp; ÄNDERUNGEN (GITHUB)"" Foreground=""#D7C2FF"" FontWeight=""Bold"" FontSize=""12.5"" VerticalAlignment=""Center""/>
+              <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"">
+                <Button x:Name=""BtnLogDev"" Content=""🧪 Dev-Commits"" Style=""{StaticResource DarkButton}"" Padding=""10,5"" Margin=""0,0,6,0""/>
+                <Button x:Name=""BtnLogStable"" Content=""📦 Releases"" Style=""{StaticResource DarkButton}"" Padding=""10,5"" Margin=""0,0,10,0""/>
+                <Button x:Name=""BtnLogRefresh"" Content=""🔄 Aktualisieren"" Style=""{StaticResource DarkButton}"" Padding=""10,5"" Margin=""0,0,6,0""/>
+                <Button x:Name=""BtnLogOpenGitHub"" Content=""🌐 Auf GitHub öffnen"" Style=""{StaticResource DarkButton}"" Padding=""10,5""/>
+              </StackPanel>
+            </DockPanel>
+            <Border DockPanel.Dock=""Top"" Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+            <TextBlock x:Name=""TxtChangelogMeta"" DockPanel.Dock=""Top"" Text=""Klicke auf „Aktualisieren“ oder wechsle die Ansicht, um die letzten Fixes aus GitHub zu laden."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,10""/>
+            <ScrollViewer VerticalScrollBarVisibility=""Auto"" HorizontalScrollBarVisibility=""Disabled"">
+              <StackPanel x:Name=""PnlChangelogList"" Margin=""0,0,4,0""/>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+      </Grid>
+    </Grid>
+  </DockPanel>
+</Window>";
+    }
+
+    private Window BuildSettingsWindow()
+    {
+        Window win = (Window)XamlReader.Parse(BuildSettingsXaml());
+        RewardMenuSettings working = GetLoadedSettings().Clone();
+
+        win.Title = $"Reward Menu Controller — v{ScriptVersion} ({working.UpdateChannel.ToUpperInvariant()})";
+        ImageSource icon = CreateRewardMenuWindowIcon();
+        if (icon != null) win.Icon = icon;
+        win.SourceInitialized += delegate { ApplyDarkTitleBar(new WindowInteropHelper(win).Handle); };
+
+        Func<byte, byte, byte, SolidColorBrush> brush = delegate(byte r, byte g, byte b) { return new SolidColorBrush(Color.FromRgb(r, g, b)); };
+
+        var txtVerBadge = (TextBlock)win.FindName("TxtVerBadge");
+        var bdChanBadge = (Border)win.FindName("BdChanBadge");
+        var txtChanBadge = (TextBlock)win.FindName("TxtChanBadge");
+        var txtStatus = (TextBlock)win.FindName("TxtStatus");
+        var btnDefaults = (Button)win.FindName("BtnDefaults");
+        var btnCancel = (Button)win.FindName("BtnCancel");
+        var btnSave = (Button)win.FindName("BtnSave");
+
+        var navBtns = new Button[]
+        {
+            (Button)win.FindName("NavBtn0"), (Button)win.FindName("NavBtn1"), (Button)win.FindName("NavBtn2"),
+            (Button)win.FindName("NavBtn3"), (Button)win.FindName("NavBtn4"), (Button)win.FindName("NavBtn5")
+        };
+        var tabPanels = new UIElement[]
+        {
+            (UIElement)win.FindName("TabPanel0"), (UIElement)win.FindName("TabPanel1"), (UIElement)win.FindName("TabPanel2"),
+            (UIElement)win.FindName("TabPanel3"), (UIElement)win.FindName("TabPanel4"), (UIElement)win.FindName("TabPanel5")
+        };
+
+        Action onSimulatorTabSelected = null;
+        Action onChangelogTabSelected = null;
+        Action<int> selectTab = delegate(int idx)
+        {
+            for (int i = 0; i < tabPanels.Length; i++)
+            {
+                bool active = (i == idx);
+                tabPanels[i].Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+                navBtns[i].Foreground = active ? brush(255, 255, 255) : brush(154, 154, 176);
+                navBtns[i].Background = active ? brush(34, 29, 49) : Brushes.Transparent;
+                navBtns[i].BorderBrush = active ? brush(145, 70, 255) : Brushes.Transparent;
+                navBtns[i].FontWeight = active ? FontWeights.Bold : FontWeights.Medium;
+            }
+            if (idx == 1 && onSimulatorTabSelected != null) onSimulatorTabSelected();
+            if (idx == 5 && onChangelogTabSelected != null) onChangelogTabSelected();
+        };
+        for (int i = 0; i < navBtns.Length; i++)
+        {
+            int t = i;
+            navBtns[i].Click += delegate { selectTab(t); };
+        }
+        selectTab(0);
+
+        Action<string> applyChanBadge = delegate(string ch)
+        {
+            bool isDev = string.Equals(ch, "dev", StringComparison.OrdinalIgnoreCase);
+            txtVerBadge.Text = "v" + ScriptVersion;
+            txtChanBadge.Text = "CHANNEL: " + (isDev ? "DEV" : "STABLE");
+            txtChanBadge.Foreground = isDev ? brush(251, 191, 36) : brush(74, 222, 128);
+            bdChanBadge.Background = isDev ? brush(58, 43, 18) : brush(20, 50, 34);
+            bdChanBadge.BorderBrush = isDev ? brush(180, 116, 9) : brush(34, 197, 94);
+        };
+        applyChanBadge(working.UpdateChannel);
+        txtStatus.Text = "Bereit  •  " + FormatChatSafePath(GetSettingsFilePath(), false);
+
+        // Tab 1 controls
+        var chkEnabled = (CheckBox)win.FindName("ChkEnabled");
+        var txtMainGroups = (TextBox)win.FindName("TxtMainGroups");
+        var txtMainTitles = (TextBox)win.FindName("TxtMainTitles");
+        var txtBackTitle = (TextBox)win.FindName("TxtBackTitle");
+        var chkOnlyOwned = (CheckBox)win.FindName("ChkOnlyOwned");
+        var chkOnlyKnown = (CheckBox)win.FindName("ChkOnlyKnown");
+        var chkNotifySwitch = (CheckBox)win.FindName("ChkNotifySwitch");
+        var chkAutoRefund = (CheckBox)win.FindName("ChkAutoRefund");
+        var btnAddSub = (Button)win.FindName("BtnAddSub");
+        var btnDelSub = (Button)win.FindName("BtnDelSub");
+        var listSubmenus = (ListBox)win.FindName("ListSubmenus");
+
+        var txtSubId = (TextBox)win.FindName("TxtSubId");
+        var txtSubName = (TextBox)win.FindName("TxtSubName");
+        var txtSubEntry = (TextBox)win.FindName("TxtSubEntry");
+        var txtSubGroups = (TextBox)win.FindName("TxtSubGroups");
+        var txtSubTitles = (TextBox)win.FindName("TxtSubTitles");
+        var txtSubParent = (TextBox)win.FindName("TxtSubParent");
+        var chkSubBack = (CheckBox)win.FindName("ChkSubBack");
+        var chkSubKeepMain = (CheckBox)win.FindName("ChkSubKeepMain");
+        var btnApplySub = (Button)win.FindName("BtnApplySub");
+
+        // Tab 2 Simulator controls
+        var rbSimDry = (RadioButton)win.FindName("RbSimDry");
+        var rbSimLive = (RadioButton)win.FindName("RbSimLive");
+        var btnSimLoad = (Button)win.FindName("BtnSimLoad");
+        var btnSimReset = (Button)win.FindName("BtnSimReset");
+        var txtSimBreadcrumb = (TextBlock)win.FindName("TxtSimBreadcrumb");
+        var txtSimCount = (TextBlock)win.FindName("TxtSimCount");
+        var pnlSimTiles = (WrapPanel)win.FindName("PnlSimTiles");
+        var btnSimShowAll = (Button)win.FindName("BtnSimShowAll");
+        var txtSimLog = (TextBlock)win.FindName("TxtSimLog");
+
+        // Tab 3 controls
+        var cmbLang = (ComboBox)win.FindName("CmbLang");
+        var btnLoadTemplate = (Button)win.FindName("BtnLoadTemplate");
+        var btnResetTexts = (Button)win.FindName("BtnResetTexts");
+        var listMsgs = (ListBox)win.FindName("ListMsgs");
+        var lblEditKey = (TextBlock)win.FindName("LblEditKey");
+        var txtMsgEditor = (TextBox)win.FindName("TxtMsgEditor");
+        var pnlTokens = (WrapPanel)win.FindName("PnlTokens");
+        var txtChatPreview = (TextBlock)win.FindName("TxtChatPreview");
+
+        string[] langs = new string[] { "de", "en", "es", "fr", "pt-br", "tr", "nl", "pl", "custom" };
+        for (int i = 0; i < langs.Length; i++) cmbLang.Items.Add(langs[i]);
+        for (int i = 0; i < MessageKeys.Length; i++) listMsgs.Items.Add(MessageKeys[i]);
+
+        string[] tokens = new string[] { "%menu%", "%user%", "%currentVersion%", "%latestVersion%", "%filePath%", "%url%" };
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            string tok = tokens[i];
+            var chip = new Button
+            {
+                Content = tok,
+                Background = brush(46, 34, 72),
+                Foreground = brush(215, 194, 255),
+                BorderBrush = brush(107, 63, 160),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(7, 2, 7, 2),
+                Margin = new Thickness(0, 0, 5, 5),
+                FontSize = 11.5,
+                FontFamily = new FontFamily("Consolas")
+            };
+            chip.Click += delegate
+            {
+                int pos = txtMsgEditor.CaretIndex;
+                string cur = txtMsgEditor.Text ?? "";
+                txtMsgEditor.Text = cur.Insert(pos, tok);
+                txtMsgEditor.CaretIndex = pos + tok.Length;
+                txtMsgEditor.Focus();
+            };
+            pnlTokens.Children.Add(chip);
+        }
+
+        // Tab 4 controls
+        var bdChanStable = (Border)win.FindName("BdChanStable");
+        var bdChanDev = (Border)win.FindName("BdChanDev");
+        var rbChanStable = (RadioButton)win.FindName("RbChanStable");
+        var rbChanDev = (RadioButton)win.FindName("RbChanDev");
+        var chkAutoUpd = (CheckBox)win.FindName("ChkAutoUpd");
+        var chkNotifyChat = (CheckBox)win.FindName("ChkNotifyChat");
+        var txtUpdBannerVer = (TextBlock)win.FindName("TxtUpdBannerVer");
+        var txtUpdResult = (TextBlock)win.FindName("TxtUpdResult");
+        var btnCheckUpd = (Button)win.FindName("BtnCheckUpd");
+        var btnDlUpd = (Button)win.FindName("BtnDlUpd");
+        var btnRollback = (Button)win.FindName("BtnRollback");
+        var btnOpenUpdDir = (Button)win.FindName("BtnOpenUpdDir");
+
+        // Tab 5 controls
+        var btnOpenPluginDir = (Button)win.FindName("BtnOpenPluginDir");
+        var btnOpenDataDir = (Button)win.FindName("BtnOpenDataDir");
+        var ellLiveDot = (System.Windows.Shapes.Ellipse)win.FindName("EllLiveDot");
+        var txtLiveBadge = (TextBlock)win.FindName("TxtLiveBadge");
+        var txtLiveBox = (TextBlock)win.FindName("TxtLiveBox");
+        var btnForceMain = (Button)win.FindName("BtnForceMain");
+
+        // Tab 6 controls
+        var btnLogDev = (Button)win.FindName("BtnLogDev");
+        var btnLogStable = (Button)win.FindName("BtnLogStable");
+        var btnLogRefresh = (Button)win.FindName("BtnLogRefresh");
+        var btnLogOpenGitHub = (Button)win.FindName("BtnLogOpenGitHub");
+        var txtChangelogMeta = (TextBlock)win.FindName("TxtChangelogMeta");
+        var pnlChangelogList = (StackPanel)win.FindName("PnlChangelogList");
+
+        bool isWindowClosed = false;
+        win.Closed += delegate { isWindowClosed = true; };
+
+        // Tab 1 Submenu list management
+        Action refreshSubmenuList = delegate
+        {
+            int prev = listSubmenus.SelectedIndex;
+            listSubmenus.Items.Clear();
+            for (int i = 0; i < working.Submenus.Count; i++)
+            {
+                RewardSubmenuConfig m = working.Submenus[i];
+                listSubmenus.Items.Add(m.DisplayName + "  (" + m.Id + ")");
+            }
+            if (listSubmenus.Items.Count > 0)
+                listSubmenus.SelectedIndex = (prev >= 0 && prev < listSubmenus.Items.Count) ? prev : 0;
+        };
+
+        Action loadSelectedSubmenu = delegate
+        {
+            int idx = listSubmenus.SelectedIndex;
+            if (idx < 0 || idx >= working.Submenus.Count) return;
+            RewardSubmenuConfig m = working.Submenus[idx];
+            txtSubId.Text = m.Id ?? "";
+            txtSubName.Text = m.DisplayName ?? "";
+            txtSubEntry.Text = m.EntryRewardTitle ?? "";
+            txtSubGroups.Text = m.TargetGroups ?? "";
+            txtSubTitles.Text = m.TargetTitles ?? "";
+            txtSubParent.Text = m.ParentMenuId ?? "";
+            chkSubBack.IsChecked = m.ShowBackButton;
+            chkSubKeepMain.IsChecked = m.KeepMainVisible;
+        };
+        listSubmenus.SelectionChanged += delegate { loadSelectedSubmenu(); };
+
+        btnAddSub.Click += delegate
+        {
+            var newSub = new RewardSubmenuConfig
+            {
+                Id = "sub_" + (working.Submenus.Count + 1),
+                DisplayName = "Neues Submenü " + (working.Submenus.Count + 1),
+                EntryRewardTitle = "",
+                TargetGroups = "",
+                ShowBackButton = true
+            };
+            working.Submenus.Add(newSub);
+            refreshSubmenuList();
+            listSubmenus.SelectedIndex = working.Submenus.Count - 1;
+            txtStatus.Text = "Neues Submenü hinzugefügt — bitte ausfüllen & übernehmen.";
+        };
+
+        btnDelSub.Click += delegate
+        {
+            int idx = listSubmenus.SelectedIndex;
+            if (idx < 0 || idx >= working.Submenus.Count) return;
+            working.Submenus.RemoveAt(idx);
+            refreshSubmenuList();
+            txtStatus.Text = "Submenü entfernt.";
+        };
+
+        btnApplySub.Click += delegate
+        {
+            int idx = listSubmenus.SelectedIndex;
+            if (idx < 0 || idx >= working.Submenus.Count) return;
+            RewardSubmenuConfig m = working.Submenus[idx];
+            m.Id = string.IsNullOrWhiteSpace(txtSubId.Text) ? ("sub_" + (idx + 1)) : txtSubId.Text.Trim();
+            m.DisplayName = string.IsNullOrWhiteSpace(txtSubName.Text) ? m.Id : txtSubName.Text.Trim();
+            m.EntryRewardTitle = (txtSubEntry.Text ?? "").Trim();
+            m.TargetGroups = (txtSubGroups.Text ?? "").Trim();
+            m.TargetTitles = (txtSubTitles.Text ?? "").Trim();
+            m.ParentMenuId = (txtSubParent.Text ?? "").Trim();
+            m.ShowBackButton = chkSubBack.IsChecked == true;
+            m.KeepMainVisible = chkSubKeepMain.IsChecked == true;
+            refreshSubmenuList();
+            txtStatus.Text = "Submenü '" + m.DisplayName + "' übernommen (zum Sichern auf 'Speichern' klicken).";
+        };
+
+        Action syncWorkingHeaderFields = delegate
+        {
+            working.Enabled = chkEnabled.IsChecked == true;
+            working.MainGroups = (txtMainGroups.Text ?? "").Trim();
+            working.MainTitles = (txtMainTitles.Text ?? "").Trim();
+            working.BackButtonTitle = string.IsNullOrWhiteSpace(txtBackTitle.Text) ? "Zurück" : txtBackTitle.Text.Trim();
+            working.OnlyManageOwnedRewards = chkOnlyOwned.IsChecked == true;
+            working.OnlyManageKnownGroups = chkOnlyKnown.IsChecked == true;
+            working.NotifyChatOnSwitch = chkNotifySwitch.IsChecked == true;
+            working.AutoRefundNavigation = chkAutoRefund.IsChecked == true;
+        };
+
+        // Tab 2: INTERACTIVE SIMULATOR
+        List<RewardSnapshot> simRewards = new List<RewardSnapshot>();
+        string simCurrentMenuId = "";
+        bool simLoadedOnce = false;
+
+        Action<string> renderSimulator = null;
+        renderSimulator = delegate(string menuId)
+        {
+            syncWorkingHeaderFields();
+            bool liveMode = rbSimLive.IsChecked == true;
+
+            MenuEvaluationResult eval;
+            if (liveMode)
+            {
+                ApplyMenuTransition(working, menuId, dryRun: false, out eval);
+                simRewards = LoadLiveStreamerBotRewards(out string _);
+            }
+            else
+            {
+                eval = EvaluateMenuState(working, menuId, simRewards);
+            }
+
+            simCurrentMenuId = eval.TargetMenuId;
+            txtSimBreadcrumb.Text = eval.TargetMenuName;
+            txtSimCount.Text = simRewards.Count + " Rewards geladen  •  " + eval.VisibleRewards.Count + " im aktuellen Menü sichtbar";
+
+            pnlSimTiles.Children.Clear();
+
+            if (eval.VisibleRewards.Count == 0)
+            {
+                pnlSimTiles.Children.Add(new TextBlock
+                {
+                    Text = simRewards.Count == 0
+                        ? "Noch keine Rewards geladen — klicke oben auf „Echte Rewards aus Streamer.bot laden“."
+                        : "Keine Rewards passen zu den Gruppen/Titeln dieses Menüs! Klicke rechts auf „📊 Alle Gruppen“, um deine echten Streamer.bot-Gruppennamen zu sehen.",
+                    Foreground = brush(154, 154, 176),
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(6, 12, 6, 12)
+                });
+            }
+
+            for (int i = 0; i < eval.VisibleRewards.Count; i++)
+            {
+                RewardSnapshot r = eval.VisibleRewards[i];
+                bool isBack = !string.IsNullOrEmpty(working.BackButtonTitle) &&
+                    string.Equals(r.Title, working.BackButtonTitle, StringComparison.OrdinalIgnoreCase);
+
+                RewardSubmenuConfig opensSub = null;
+                for (int sIdx = 0; sIdx < working.Submenus.Count; sIdx++)
+                {
+                    if (working.Submenus[sIdx] != null && !string.IsNullOrEmpty(working.Submenus[sIdx].EntryRewardTitle) &&
+                        string.Equals(r.Title, working.Submenus[sIdx].EntryRewardTitle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        opensSub = working.Submenus[sIdx];
+                        break;
+                    }
+                }
+
+                SolidColorBrush tileBg = isBack ? brush(58, 43, 18) : (opensSub != null ? brush(46, 34, 72) : brush(23, 23, 30));
+                SolidColorBrush tileBd = isBack ? brush(180, 116, 9) : (opensSub != null ? brush(145, 70, 255) : brush(58, 58, 76));
+
+                var tileContent = new StackPanel();
+                tileContent.Children.Add(new TextBlock
+                {
+                    Text = r.Title,
+                    Foreground = brush(245, 245, 255),
+                    FontWeight = FontWeights.Bold,
+                    FontSize = 12.5,
+                    TextWrapping = TextWrapping.Wrap
+                });
+                tileContent.Children.Add(new TextBlock
+                {
+                    Text = (string.IsNullOrEmpty(r.Group) ? "(ohne Gruppe)" : r.Group) + "  •  " + r.Cost + " Pkt." + (r.IsOurs ? "" : "  ⚠️ extern"),
+                    Foreground = brush(165, 165, 190),
+                    FontSize = 11,
+                    Margin = new Thickness(0, 3, 0, 0)
+                });
+                if (isBack)
+                {
+                    tileContent.Children.Add(new TextBlock { Text = "↩ Klick → Zurück", Foreground = brush(251, 191, 36), FontSize = 11, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 4, 0, 0) });
+                }
+                else if (opensSub != null)
+                {
+                    tileContent.Children.Add(new TextBlock { Text = "📂 Klick → Öffnet " + opensSub.DisplayName, Foreground = brush(196, 155, 255), FontSize = 11, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 4, 0, 0) });
+                }
+
+                var tileBtn = new Button
+                {
+                    Content = tileContent,
+                    Background = tileBg,
+                    BorderBrush = tileBd,
+                    BorderThickness = new Thickness(1.5),
+                    Padding = new Thickness(12, 9, 12, 9),
+                    Margin = new Thickness(0, 0, 10, 10),
+                    MinWidth = 185,
+                    MaxWidth = 220
+                };
+
+                RewardSubmenuConfig targetSubCaptured = opensSub;
+                bool isBackCaptured = isBack;
+                string titleCaptured = r.Title;
+                tileBtn.Click += delegate
+                {
+                    if (isBackCaptured)
+                    {
+                        RewardSubmenuConfig cur = FindSubmenuById(working, simCurrentMenuId);
+                        string parentId = cur != null ? (cur.ParentMenuId ?? "") : "";
+                        renderSimulator(parentId);
+                    }
+                    else if (targetSubCaptured != null)
+                    {
+                        renderSimulator(targetSubCaptured.Id);
+                    }
+                    else
+                    {
+                        txtStatus.Text = "Aktion-Reward '" + titleCaptured + "' ausgelöst (bleibt im aktuellen Menü).";
+                    }
+                };
+                pnlSimTiles.Children.Add(tileBtn);
+            }
+
+            // Build simulation diff log
+            var logSb = new StringBuilder();
+            logSb.AppendLine(liveMode ? "⚡ MODUS: LIVE (echte Twitch-Rewards geschaltet!)" : "🧪 MODUS: TROCKENLAUF (keine Änderung auf Twitch)");
+            logSb.AppendLine("Ziel-Menü: " + eval.TargetMenuName);
+            logSb.AppendLine("Sichtbar: " + eval.VisibleRewards.Count + " | +EIN: " + eval.ToEnable.Count + " | -AUS: " + eval.ToDisable.Count);
+            logSb.AppendLine();
+            if (eval.ToEnable.Count > 0)
+            {
+                logSb.AppendLine("🟢 WÜRDEN AKTIVIERT:");
+                for (int i = 0; i < eval.ToEnable.Count; i++)
+                    logSb.AppendLine("  + " + eval.ToEnable[i].Title + " [" + eval.ToEnable[i].Group + "]");
+                logSb.AppendLine();
+            }
+            if (eval.ToDisable.Count > 0)
+            {
+                logSb.AppendLine("🔴 WÜRDEN DEAKTIVIERT:");
+                for (int i = 0; i < eval.ToDisable.Count; i++)
+                    logSb.AppendLine("  - " + eval.ToDisable[i].Title + " [" + eval.ToDisable[i].Group + "]");
+                logSb.AppendLine();
+            }
+            if (eval.Warnings.Count > 0)
+            {
+                logSb.AppendLine("⚠️ HINWEISE:");
+                for (int i = 0; i < eval.Warnings.Count; i++)
+                    logSb.AppendLine("  ! " + eval.Warnings[i]);
+            }
+            txtSimLog.Text = logSb.ToString().TrimEnd();
+        };
+
+        Action reloadLiveRewardsForSim = delegate
+        {
+            simRewards = LoadLiveStreamerBotRewards(out string err);
+            simLoadedOnce = true;
+            if (!string.IsNullOrEmpty(err))
+                txtSimLog.Text = "❌ Fehler beim Laden aus Streamer.bot:\n" + err;
+            renderSimulator(simCurrentMenuId);
+            txtStatus.Text = simRewards.Count + " Twitch-Rewards aus Streamer.bot geladen.";
+        };
+
+        onSimulatorTabSelected = delegate
+        {
+            if (!simLoadedOnce) reloadLiveRewardsForSim();
+            else renderSimulator(simCurrentMenuId);
+        };
+        btnSimLoad.Click += delegate { reloadLiveRewardsForSim(); };
+        btnSimReset.Click += delegate { renderSimulator(""); };
+        btnSimShowAll.Click += delegate
+        {
+            if (simRewards.Count == 0) simRewards = LoadLiveStreamerBotRewards(out string _);
+            var byGroup = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < simRewards.Count; i++)
+            {
+                string g = string.IsNullOrEmpty(simRewards[i].Group) ? "(ohne Gruppe)" : simRewards[i].Group;
+                if (!byGroup.ContainsKey(g)) byGroup[g] = new List<string>();
+                byGroup[g].Add(simRewards[i].Title + (simRewards[i].IsOurs ? "" : " [extern]"));
+            }
+            var sb = new StringBuilder();
+            sb.AppendLine("📊 ALLE STREAMER.BOT REWARDS (" + simRewards.Count + "):");
+            foreach (var kv in byGroup)
+            {
+                sb.AppendLine("\n[" + kv.Key + "] (" + kv.Value.Count + ")");
+                for (int i = 0; i < kv.Value.Count; i++)
+                    sb.AppendLine("  • " + kv.Value[i]);
+            }
+            txtSimLog.Text = sb.ToString();
+        };
+
+        // Tab 3 Language events
+        bool suppressMsg = false;
+        Action updateChatPreview = delegate
+        {
+            txtChatPreview.Text = (txtMsgEditor.Text ?? "")
+                .Replace("%menu%", "🎵 Ocarina")
+                .Replace("%user%", "Link")
+                .Replace("%currentVersion%", ScriptVersion)
+                .Replace("%latestVersion%", "1.0.1")
+                .Replace("%filePath%", @"plugins\sbot_rewardmenu\updates\1.0.1\update.sb")
+                .Replace("%url%", GitHubRepoUrl);
+        };
+        Action loadSelectedMsg = delegate
+        {
+            if (listMsgs.SelectedItem == null) return;
+            string key = listMsgs.SelectedItem.ToString();
+            string curLang = cmbLang.SelectedItem != null ? cmbLang.SelectedItem.ToString() : "de";
+            lblEditKey.Text = "Text bearbeiten: " + key;
+            suppressMsg = true;
+            if (curLang == "custom" && working.CustomMessages.TryGetValue(key, out string cv) && !string.IsNullOrEmpty(cv))
+                txtMsgEditor.Text = cv;
+            else
+                txtMsgEditor.Text = GetBuiltInMessage(key, curLang == "custom" ? "de" : curLang);
+            suppressMsg = false;
+            updateChatPreview();
+        };
+        listMsgs.SelectionChanged += delegate { loadSelectedMsg(); };
+        cmbLang.SelectionChanged += delegate
+        {
+            if (cmbLang.SelectedItem != null) working.Language = cmbLang.SelectedItem.ToString();
+            loadSelectedMsg();
+        };
+        txtMsgEditor.TextChanged += delegate
+        {
+            if (suppressMsg || listMsgs.SelectedItem == null) return;
+            working.CustomMessages[listMsgs.SelectedItem.ToString()] = txtMsgEditor.Text ?? "";
+            if (cmbLang.SelectedItem == null || cmbLang.SelectedItem.ToString() != "custom")
+                cmbLang.SelectedItem = "custom";
+            updateChatPreview();
+        };
+        btnLoadTemplate.Click += delegate
+        {
+            string src = (cmbLang.SelectedItem != null && cmbLang.SelectedItem.ToString() != "custom") ? cmbLang.SelectedItem.ToString() : "de";
+            for (int i = 0; i < MessageKeys.Length; i++) working.CustomMessages[MessageKeys[i]] = GetBuiltInMessage(MessageKeys[i], src);
+            working.Language = "custom";
+            cmbLang.SelectedItem = "custom";
+            loadSelectedMsg();
+        };
+        btnResetTexts.Click += delegate { working.CustomMessages.Clear(); loadSelectedMsg(); };
+
+        // Tab 4 Update events
+        Action updateRadioBorders = delegate
+        {
+            bool isDev = rbChanDev.IsChecked == true;
+            bdChanStable.BorderBrush = !isDev ? brush(145, 70, 255) : brush(50, 50, 66);
+            bdChanDev.BorderBrush = isDev ? brush(145, 70, 255) : brush(50, 50, 66);
+        };
+        rbChanStable.Checked += delegate { updateRadioBorders(); };
+        rbChanDev.Checked += delegate { updateRadioBorders(); };
+
+        btnCheckUpd.Click += delegate
+        {
+            string ch = rbChanDev.IsChecked == true ? "dev" : "stable";
+            UpdateCheckResult res = PerformUpdateCheck(ch);
+            txtUpdResult.Text = !res.Success
+                ? ("❌ Fehler: " + res.ErrorMessage)
+                : (res.UpdateAvailable ? ("🔔 Update verfügbar [" + res.Channel + "]: v" + res.DisplayVersion) : ("✅ Aktuell [" + res.Channel + "]: v" + res.DisplayVersion));
+        };
+        btnDlUpd.Click += delegate
+        {
+            string ch = rbChanDev.IsChecked == true ? "dev" : "stable";
+            UpdateDownloadResult dl = PerformUpdateDownload(true, false, ch, ch == "stable");
+            txtUpdResult.Text = !dl.Success
+                ? ("❌ Download fehlgeschlagen: " + dl.ErrorMessage)
+                : ("✅ Gespeichert: " + FormatChatSafePath(dl.FilePath, false) + (dl.CopiedToClipboard ? " (in Zwischenablage!)" : ""));
+        };
+        btnRollback.Click += delegate
+        {
+            UpdateDownloadResult dl = PerformUpdateDownload(true, false, "stable", true);
+            txtUpdResult.Text = !dl.Success
+                ? ("❌ Rollback fehlgeschlagen: " + dl.ErrorMessage)
+                : ("⏪ Stable v" + dl.DisplayVersion + " geladen: " + FormatChatSafePath(dl.FilePath, false));
+        };
+        btnOpenUpdDir.Click += delegate
+        {
+            string dir = Path.GetFullPath(GetUpdateOutputDirectory());
+            Directory.CreateDirectory(dir);
+            try { Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true }); } catch { }
+        };
+
+        // Tab 5 Live Status
+        Action refreshLiveStatus = delegate
+        {
+            string activeId = GetGlobalStringRaw(VarActiveMenuId);
+            RewardSubmenuConfig activeSub = FindSubmenuById(working, activeId);
+            bool inSub = activeSub != null;
+            txtLiveBadge.Text = inSub ? activeSub.DisplayName.ToUpperInvariant() : "HAUPTMENÜ";
+            ellLiveDot.Fill = inSub ? brush(169, 112, 255) : brush(34, 197, 94);
+            txtLiveBadge.Foreground = inSub ? brush(196, 155, 255) : brush(74, 222, 128);
+            txtLiveBox.Text =
+                "Aktives Menü: " + (inSub ? (activeSub.DisplayName + " (" + activeSub.Id + ")") : "🏠 Hauptmenü") + "\n" +
+                "Konfigurierte Submenüs: " + working.Submenus.Count + "\n" +
+                "GitHub-Token (privat): " + (string.IsNullOrEmpty(GetOptionalGitHubToken()) ? "Nicht gesetzt" : "Vorhanden");
+        };
+        var liveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        liveTimer.Tick += delegate { refreshLiveStatus(); };
+        liveTimer.Start();
+        win.Closed += delegate { liveTimer.Stop(); };
+
+        btnOpenPluginDir.Click += delegate
+        {
+            string dir = Path.GetFullPath(GetPluginRootDirectory());
+            Directory.CreateDirectory(dir);
+            try { Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true }); } catch { }
+        };
+        btnOpenDataDir.Click += delegate
+        {
+            string dir = Path.GetFullPath(GetDataDirectory());
+            Directory.CreateDirectory(dir);
+            try { Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true }); } catch { }
+        };
+        btnForceMain.Click += delegate
+        {
+            ReturnToMainMenu();
+            refreshLiveStatus();
+            txtStatus.Text = "Live auf Hauptmenü zurückgesetzt.";
+        };
+
+        // Tab 6 Changelog
+        string currentLogMode = string.Equals(working.UpdateChannel, "stable", StringComparison.OrdinalIgnoreCase) ? "stable" : "dev";
+        var changelogCache = new Dictionary<string, List<ChangelogEntry>>(StringComparer.OrdinalIgnoreCase);
+        bool changelogLoading = false;
+
+        Action<string, List<ChangelogEntry>, string> renderChangelog = delegate(string mode, List<ChangelogEntry> entries, string err)
+        {
+            pnlChangelogList.Children.Clear();
+            string src = GitHubRepoOwner + "/" + GitHubRepoName + (mode == "dev" ? " (Branch: dev)" : " (Releases)");
+            if (!string.IsNullOrEmpty(err))
+            {
+                txtChangelogMeta.Text = "Quelle: " + src + "  •  Fehler";
+                pnlChangelogList.Children.Add(new TextBlock { Text = err, Foreground = brush(255, 180, 180), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4) });
+                return;
+            }
+            txtChangelogMeta.Text = "Quelle: " + src + "  •  " + entries.Count + " Einträge";
+            for (int i = 0; i < entries.Count; i++)
+            {
+                ChangelogEntry e = entries[i];
+                string eUrl = e.Url;
+                var hdr = new DockPanel { LastChildFill = true };
+                var ob = new Button { Content = "↗ GitHub", Background = brush(34, 34, 46), Foreground = brush(185, 185, 210), BorderBrush = brush(62, 62, 84), BorderThickness = new Thickness(1), Padding = new Thickness(8, 2, 8, 2), FontSize = 11 };
+                DockPanel.SetDock(ob, Dock.Right);
+                ob.Click += delegate { try { Process.Start(new ProcessStartInfo(eUrl) { UseShellExecute = true }); } catch { } };
+                hdr.Children.Add(ob);
+                var meta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                meta.Children.Add(new TextBlock { Text = "[" + e.Badge + "] " + e.RefCode + "  " + e.DateText, Foreground = brush(169, 112, 255), FontFamily = new FontFamily("Consolas"), FontSize = 11.5 });
+                hdr.Children.Add(meta);
+                var cs = new StackPanel();
+                cs.Children.Add(hdr);
+                cs.Children.Add(new TextBlock { Text = e.Title, Foreground = brush(240, 240, 248), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0) });
+                if (!string.IsNullOrEmpty(e.Details))
+                    cs.Children.Add(new TextBlock { Text = e.Details, Foreground = brush(165, 165, 188), FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+                pnlChangelogList.Children.Add(new Border { Background = brush(23, 23, 30), BorderBrush = brush(52, 52, 68), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 8), Child = cs });
+            }
+        };
+        Action<string, bool> loadChangelog = delegate(string mode, bool force)
+        {
+            currentLogMode = mode == "stable" ? "stable" : "dev";
+            if (!force && changelogCache.TryGetValue(currentLogMode, out List<ChangelogEntry> cached)) { renderChangelog(currentLogMode, cached, ""); return; }
+            if (changelogLoading) return;
+            changelogLoading = true;
+            btnLogRefresh.IsEnabled = false;
+            string req = currentLogMode;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<ChangelogEntry> list = FetchRepositoryChangelog(req, out string err);
+                if (isWindowClosed) return;
+                try
+                {
+                    win.Dispatcher.Invoke(new Action(delegate
+                    {
+                        changelogLoading = false;
+                        btnLogRefresh.IsEnabled = true;
+                        if (string.IsNullOrEmpty(err)) changelogCache[req] = list;
+                        if (currentLogMode == req) renderChangelog(req, list, err);
+                    }));
+                }
+                catch { }
+            });
+        };
+        onChangelogTabSelected = delegate { loadChangelog(currentLogMode, false); };
+        btnLogDev.Click += delegate { loadChangelog("dev", false); };
+        btnLogStable.Click += delegate { loadChangelog("stable", false); };
+        btnLogRefresh.Click += delegate { loadChangelog(currentLogMode, true); };
+        btnLogOpenGitHub.Click += delegate
+        {
+            try { Process.Start(new ProcessStartInfo(currentLogMode == "dev" ? GitHubDevCommitsWebUrl : GitHubReleasesWebUrl) { UseShellExecute = true }); } catch { }
+        };
+
+        // Bind initial settings
+        Action<RewardMenuSettings> bindToUi = delegate(RewardMenuSettings s)
+        {
+            chkEnabled.IsChecked = s.Enabled;
+            txtMainGroups.Text = s.MainGroups ?? "Allgemein";
+            txtMainTitles.Text = s.MainTitles ?? "";
+            txtBackTitle.Text = s.BackButtonTitle ?? "Zurück";
+            chkOnlyOwned.IsChecked = s.OnlyManageOwnedRewards;
+            chkOnlyKnown.IsChecked = s.OnlyManageKnownGroups;
+            chkNotifySwitch.IsChecked = s.NotifyChatOnSwitch;
+            chkAutoRefund.IsChecked = s.AutoRefundNavigation;
+            refreshSubmenuList();
+            loadSelectedSubmenu();
+
+            cmbLang.SelectedItem = s.Language ?? "de";
+            if (cmbLang.SelectedIndex < 0) cmbLang.SelectedIndex = 0;
+            if (listMsgs.SelectedIndex < 0 && listMsgs.Items.Count > 0) listMsgs.SelectedIndex = 0;
+            loadSelectedMsg();
+
+            bool isDev = string.Equals(s.UpdateChannel, "dev", StringComparison.OrdinalIgnoreCase);
+            rbChanDev.IsChecked = isDev;
+            rbChanStable.IsChecked = !isDev;
+            updateRadioBorders();
+            chkAutoUpd.IsChecked = s.CheckForUpdates;
+            chkNotifyChat.IsChecked = s.UpdateNotifyChat;
+            txtUpdBannerVer.Text = $"v{ScriptVersion} ({s.UpdateChannel.ToUpperInvariant()})";
+            applyChanBadge(s.UpdateChannel);
+            refreshLiveStatus();
+        };
+        bindToUi(working);
+
+        // Footer events
+        btnCancel.Click += delegate { win.Close(); };
+        btnDefaults.Click += delegate
+        {
+            if (MessageBox.Show(win, "Alle Einstellungen auf Standardwerte zurücksetzen?", "Standardwerte", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            working = RewardMenuSettings.CreateDefaults();
+            bindToUi(working);
+        };
+        btnSave.Click += delegate
+        {
+            syncWorkingHeaderFields();
+            working.Language = cmbLang.SelectedItem != null ? cmbLang.SelectedItem.ToString() : "de";
+            working.UpdateChannel = rbChanDev.IsChecked == true ? "dev" : "stable";
+            working.CheckForUpdates = chkAutoUpd.IsChecked == true;
+            working.UpdateNotifyChat = chkNotifyChat.IsChecked == true;
+            working.Normalize();
+
+            if (SaveSettingsWithBackup(working, true))
+            {
+                applyChanBadge(working.UpdateChannel);
+                win.Title = $"Reward Menu Controller — v{ScriptVersion} ({working.UpdateChannel.ToUpperInvariant()})";
+                txtUpdBannerVer.Text = $"v{ScriptVersion} ({working.UpdateChannel.ToUpperInvariant()})";
+                txtStatus.Text = "Gespeichert (+ Backup)  •  " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+                refreshLiveStatus();
+            }
+            else
+            {
+                MessageBox.Show(win, "Fehler beim Speichern von settings.json.", "Speicherfehler", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        };
+
+        return win;
+    }
+}
