@@ -118,6 +118,7 @@ public class CPHInline
         public string ParentMenuId { get; set; } = ""; // empty = main menu
         public bool ShowBackButton { get; set; } = true;
         public bool KeepMainVisible { get; set; } = false;
+        public List<string> RewardOrder { get; set; } = new List<string>();
     }
 
     private class RewardMenuSettings
@@ -132,6 +133,8 @@ public class CPHInline
         public bool NotifyChatOnSwitch { get; set; } = false;
         public bool AutoRefundNavigation { get; set; } = false;
         public int AutoReturnTimeoutSec { get; set; } = 0;
+        public int EnableDelayMs { get; set; } = 150;
+        public List<string> MainRewardOrder { get; set; } = new List<string>();
 
         public List<RewardSubmenuConfig> Submenus { get; set; } = new List<RewardSubmenuConfig>();
 
@@ -187,6 +190,9 @@ public class CPHInline
             BackButtonTitle = string.IsNullOrWhiteSpace(BackButtonTitle) ? "Zurück" : BackButtonTitle.Trim();
             if (AutoReturnTimeoutSec < 0) AutoReturnTimeoutSec = 0;
             if (AutoReturnTimeoutSec > 3600) AutoReturnTimeoutSec = 3600;
+            if (EnableDelayMs < 0) EnableDelayMs = 0;
+            if (EnableDelayMs > 2000) EnableDelayMs = 2000;
+            if (MainRewardOrder == null) MainRewardOrder = new List<string>();
             UpdateChannel = string.Equals((UpdateChannel ?? "").Trim(), "stable", StringComparison.OrdinalIgnoreCase) ? "stable" : "dev";
             Language = string.IsNullOrWhiteSpace(Language) ? "de" : Language.Trim().ToLowerInvariant();
             if (Submenus == null) Submenus = new List<RewardSubmenuConfig>();
@@ -200,6 +206,7 @@ public class CPHInline
                 m.TargetGroups = (m.TargetGroups ?? "").Trim();
                 m.TargetTitles = (m.TargetTitles ?? "").Trim();
                 m.ParentMenuId = (m.ParentMenuId ?? "").Trim();
+                if (m.RewardOrder == null) m.RewardOrder = new List<string>();
                 if (string.Equals(m.ParentMenuId, m.Id, StringComparison.OrdinalIgnoreCase))
                     m.ParentMenuId = "";
             }
@@ -584,7 +591,56 @@ public class CPHInline
                 eval.ToDisable.Add(r);
         }
 
+        List<string> configuredOrder = targetSub != null ? targetSub.RewardOrder : s.MainRewardOrder;
+        eval.VisibleRewards = ApplyConfiguredOrder(eval.VisibleRewards, configuredOrder);
+        eval.ToEnable = ApplyConfiguredOrder(eval.ToEnable, configuredOrder);
+
         return eval;
+    }
+
+    private static List<RewardSnapshot> ApplyConfiguredOrder(List<RewardSnapshot> items, List<string> order)
+    {
+        if (items == null || items.Count <= 1 || order == null || order.Count == 0)
+            return items;
+
+        var indexed = new List<KeyValuePair<int, RewardSnapshot>>(items.Count);
+        for (int i = 0; i < items.Count; i++)
+        {
+            RewardSnapshot r = items[i];
+            int rank = int.MaxValue;
+            if (r != null && !string.IsNullOrEmpty(r.Title))
+            {
+                for (int oi = 0; oi < order.Count; oi++)
+                {
+                    if (string.Equals(order[oi], r.Title, StringComparison.OrdinalIgnoreCase))
+                    {
+                        rank = oi;
+                        break;
+                    }
+                }
+            }
+            indexed.Add(new KeyValuePair<int, RewardSnapshot>(rank, r));
+        }
+
+        // Stable sort by configured rank (unordered rewards keep their original order at the end)
+        var result = new List<RewardSnapshot>(items.Count);
+        for (int i = 0; i < indexed.Count; i++)
+        {
+            int bestIdx = i;
+            for (int j = i + 1; j < indexed.Count; j++)
+            {
+                if (indexed[j].Key < indexed[bestIdx].Key)
+                    bestIdx = j;
+            }
+            if (bestIdx != i)
+            {
+                KeyValuePair<int, RewardSnapshot> tmp = indexed[bestIdx];
+                indexed.RemoveAt(bestIdx);
+                indexed.Insert(i, tmp);
+            }
+            result.Add(indexed[i].Value);
+        }
+        return result;
     }
 
     private bool ApplyMenuTransition(RewardMenuSettings s, string targetMenuId, bool dryRun, out MenuEvaluationResult eval)
@@ -597,6 +653,8 @@ public class CPHInline
         if (dryRun)
             return true;
 
+        int delayMs = s != null ? Math.Max(0, Math.Min(2000, s.EnableDelayMs)) : 150;
+
         lock (StateLock)
         {
             for (int i = 0; i < eval.ToDisable.Count; i++)
@@ -604,10 +662,20 @@ public class CPHInline
                 try { CPH.DisableReward(eval.ToDisable[i].Id); }
                 catch (Exception ex) { eval.Warnings.Add("Disable '" + eval.ToDisable[i].Title + "': " + SanitizeLogText(ex.Message)); }
             }
+
+            if (eval.ToDisable.Count > 0 && eval.ToEnable.Count > 0 && delayMs > 0)
+            {
+                Thread.Sleep(delayMs);
+            }
+
             for (int i = 0; i < eval.ToEnable.Count; i++)
             {
                 try { CPH.EnableReward(eval.ToEnable[i].Id); }
                 catch (Exception ex) { eval.Warnings.Add("Enable '" + eval.ToEnable[i].Title + "': " + SanitizeLogText(ex.Message)); }
+                if (delayMs > 0 && i < eval.ToEnable.Count - 1)
+                {
+                    Thread.Sleep(delayMs);
+                }
             }
 
             CPH.SetGlobalVar(VarActiveMenuId, eval.TargetMenuId, true);
@@ -1945,6 +2013,15 @@ public class CPHInline
               <CheckBox x:Name=""ChkNotifySwitch"" Content=""Menüwechsel im Twitch-Chat melden"" Margin=""0,0,0,5""/>
               <CheckBox x:Name=""ChkAutoRefund"" Content=""Navigations-Rewards (Menü/Zurück) erstatten"" Margin=""0,0,0,8""/>
 
+              <Grid Margin=""0,0,0,8"">
+                <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""80""/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment=""Center"">
+                  <TextBlock Text=""Aktivierungs-Pause (ms)"" FontSize=""12""/>
+                  <TextBlock Text=""Reihenfolge-Abstand beim Einschalten (0–2000)"" Style=""{StaticResource HintStyle}""/>
+                </StackPanel>
+                <TextBox x:Name=""TxtEnableDelayMs"" Grid.Column=""1"" Style=""{StaticResource DarkTextBox}"" TextAlignment=""Right"" VerticalAlignment=""Center""/>
+              </Grid>
+
               <DockPanel Margin=""0,2,0,6"">
                 <TextBlock Text=""📂 SUBMENÜS"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
                 <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"">
@@ -2046,8 +2123,11 @@ public class CPHInline
           <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
             <DockPanel LastChildFill=""True"">
               <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,8"">
-                <TextBlock Text=""🎮 TWITCH-KANALPUNKTE VORSCHAU (KLICKBAR!)"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
-                <TextBlock x:Name=""TxtSimCount"" DockPanel.Dock=""Right"" Text=""0 Rewards geladen"" Style=""{StaticResource HintStyle}"" HorizontalAlignment=""Right"" VerticalAlignment=""Center""/>
+                <TextBlock Text=""🎮 TWITCH-KANALPUNKTE VORSCHAU (KLICKBAR &amp; SORTIERBAR!)"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
+                <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
+                  <TextBlock x:Name=""TxtSimCount"" Text=""0 Rewards geladen"" Style=""{StaticResource HintStyle}"" VerticalAlignment=""Center"" Margin=""0,0,10,0""/>
+                  <Button x:Name=""BtnSimResetOrder"" Content=""↺ Sortierung"" Style=""{StaticResource DarkButton}"" Padding=""8,3""/>
+                </StackPanel>
               </DockPanel>
               <Border DockPanel.Dock=""Top"" Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
               <ScrollViewer VerticalScrollBarVisibility=""Auto"">
@@ -2288,6 +2368,7 @@ public class CPHInline
         var chkOnlyKnown = (CheckBox)win.FindName("ChkOnlyKnown");
         var chkNotifySwitch = (CheckBox)win.FindName("ChkNotifySwitch");
         var chkAutoRefund = (CheckBox)win.FindName("ChkAutoRefund");
+        var txtEnableDelayMs = (TextBox)win.FindName("TxtEnableDelayMs");
         var btnAddSub = (Button)win.FindName("BtnAddSub");
         var btnDelSub = (Button)win.FindName("BtnDelSub");
         var listSubmenus = (ListBox)win.FindName("ListSubmenus");
@@ -2318,6 +2399,7 @@ public class CPHInline
         var rbSimLive = (RadioButton)win.FindName("RbSimLive");
         var btnSimLoad = (Button)win.FindName("BtnSimLoad");
         var btnSimReset = (Button)win.FindName("BtnSimReset");
+        var btnSimResetOrder = (Button)win.FindName("BtnSimResetOrder");
         var txtSimBreadcrumb = (TextBlock)win.FindName("TxtSimBreadcrumb");
         var txtSimCount = (TextBlock)win.FindName("TxtSimCount");
         var pnlSimTiles = (WrapPanel)win.FindName("PnlSimTiles");
@@ -2545,7 +2627,7 @@ public class CPHInline
         btnAddSubGroup.Click += delegate { if (cmbPickSubGroup.SelectedItem != null) appendCsvValue(txtSubGroups, cmbPickSubGroup.SelectedItem.ToString()); };
         btnAddSubTitle.Click += delegate { if (cmbPickSubTitle.SelectedItem != null) appendCsvValue(txtSubTitles, cmbPickSubTitle.SelectedItem.ToString()); };
 
-                Action syncWorkingHeaderFields = delegate
+        Action syncWorkingHeaderFields = delegate
         {
             working.Enabled = chkEnabled.IsChecked == true;
             working.MainGroups = (txtMainGroups.Text ?? "").Trim();
@@ -2555,33 +2637,45 @@ public class CPHInline
             working.OnlyManageKnownGroups = chkOnlyKnown.IsChecked == true;
             working.NotifyChatOnSwitch = chkNotifySwitch.IsChecked == true;
             working.AutoRefundNavigation = chkAutoRefund.IsChecked == true;
+            int delayParsed;
+            if (int.TryParse((txtEnableDelayMs.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out delayParsed))
+                working.EnableDelayMs = Math.Max(0, Math.Min(2000, delayParsed));
         };
 
-        // Tab 2: INTERACTIVE SIMULATOR
+        // Tab 2: INTERACTIVE SIMULATOR (WITH PER-MENU REWARD SORTING)
         List<RewardSnapshot> simRewards = new List<RewardSnapshot>();
         string simCurrentMenuId = "";
         bool simLoadedOnce = false;
+        bool simBusy = false;
 
+        Action<MenuEvaluationResult, bool> drawSimulatorResult = null;
         Action<string> renderSimulator = null;
-        renderSimulator = delegate(string menuId)
+
+        Action<string, List<RewardSnapshot>, int, int> moveRewardInOrder = delegate(string menuId, List<RewardSnapshot> currentVisible, int fromIdx, int toIdx)
         {
-            syncWorkingHeaderFields();
-            bool liveMode = rbSimLive.IsChecked == true;
+            if (currentVisible == null || fromIdx < 0 || toIdx < 0 || fromIdx >= currentVisible.Count || toIdx >= currentVisible.Count) return;
+            var newOrder = new List<string>(currentVisible.Count);
+            for (int i = 0; i < currentVisible.Count; i++)
+                newOrder.Add(currentVisible[i].Title ?? "");
+            string moved = newOrder[fromIdx];
+            newOrder.RemoveAt(fromIdx);
+            newOrder.Insert(toIdx, moved);
 
-            MenuEvaluationResult eval;
-            if (liveMode)
-            {
-                ApplyMenuTransition(working, menuId, dryRun: false, out eval);
-                simRewards = LoadLiveStreamerBotRewards(out string _);
-            }
-            else
-            {
-                eval = EvaluateMenuState(working, menuId, simRewards);
-            }
+            RewardSubmenuConfig sub = FindSubmenuById(working, menuId);
+            if (sub != null) sub.RewardOrder = newOrder;
+            else working.MainRewardOrder = newOrder;
 
+            txtStatus.Text = "Reihenfolge geändert: '" + moved + "' → Position #" + (toIdx + 1) + " (zum Sichern auf 'Speichern' klicken).";
+            // Redraw in dry-run preview without re-toggling Twitch immediately
+            MenuEvaluationResult preview = EvaluateMenuState(working, menuId, simRewards);
+            drawSimulatorResult(preview, false);
+        };
+
+        drawSimulatorResult = delegate(MenuEvaluationResult eval, bool liveMode)
+        {
             simCurrentMenuId = eval.TargetMenuId;
             txtSimBreadcrumb.Text = eval.TargetMenuName;
-            txtSimCount.Text = simRewards.Count + " Rewards geladen  •  " + eval.VisibleRewards.Count + " im aktuellen Menü sichtbar";
+            txtSimCount.Text = simRewards.Count + " Rewards  •  " + eval.VisibleRewards.Count + " sichtbar";
 
             pnlSimTiles.Children.Clear();
 
@@ -2598,6 +2692,7 @@ public class CPHInline
                 });
             }
 
+            List<RewardSnapshot> visibleSnapshot = new List<RewardSnapshot>(eval.VisibleRewards);
             for (int i = 0; i < eval.VisibleRewards.Count; i++)
             {
                 RewardSnapshot r = eval.VisibleRewards[i];
@@ -2618,7 +2713,54 @@ public class CPHInline
                 SolidColorBrush tileBg = isBack ? brush(58, 43, 18) : (opensSub != null ? brush(46, 34, 72) : brush(23, 23, 30));
                 SolidColorBrush tileBd = isBack ? brush(180, 116, 9) : (opensSub != null ? brush(145, 70, 255) : brush(58, 58, 76));
 
+                int idxCaptured = i;
+                var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+                var movePanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+                DockPanel.SetDock(movePanel, Dock.Right);
+
+                var btnLeft = new Button
+                {
+                    Content = "◀",
+                    Width = 22, Height = 20, Padding = new Thickness(0), Margin = new Thickness(0, 0, 3, 0),
+                    FontSize = 10, Background = brush(38, 38, 52), Foreground = brush(220, 220, 238),
+                    BorderBrush = brush(66, 66, 86), BorderThickness = new Thickness(1),
+                    IsEnabled = (i > 0), ToolTip = "Nach links / früher aktivieren"
+                };
+                btnLeft.Click += delegate(object sObj, RoutedEventArgs eArgs)
+                {
+                    eArgs.Handled = true;
+                    moveRewardInOrder(eval.TargetMenuId, visibleSnapshot, idxCaptured, idxCaptured - 1);
+                };
+
+                var btnRight = new Button
+                {
+                    Content = "▶",
+                    Width = 22, Height = 20, Padding = new Thickness(0),
+                    FontSize = 10, Background = brush(38, 38, 52), Foreground = brush(220, 220, 238),
+                    BorderBrush = brush(66, 66, 86), BorderThickness = new Thickness(1),
+                    IsEnabled = (i < eval.VisibleRewards.Count - 1), ToolTip = "Nach rechts / später aktivieren"
+                };
+                btnRight.Click += delegate(object sObj, RoutedEventArgs eArgs)
+                {
+                    eArgs.Handled = true;
+                    moveRewardInOrder(eval.TargetMenuId, visibleSnapshot, idxCaptured, idxCaptured + 1);
+                };
+
+                movePanel.Children.Add(btnLeft);
+                movePanel.Children.Add(btnRight);
+                topRow.Children.Add(movePanel);
+                topRow.Children.Add(new TextBlock
+                {
+                    Text = "#" + (i + 1),
+                    Foreground = brush(145, 195, 255),
+                    FontFamily = new FontFamily("Consolas"),
+                    FontWeight = FontWeights.Bold,
+                    FontSize = 11,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+
                 var tileContent = new StackPanel();
+                tileContent.Children.Add(topRow);
                 tileContent.Children.Add(new TextBlock
                 {
                     Text = r.Title,
@@ -2649,10 +2791,10 @@ public class CPHInline
                     Background = tileBg,
                     BorderBrush = tileBd,
                     BorderThickness = new Thickness(1.5),
-                    Padding = new Thickness(12, 9, 12, 9),
+                    Padding = new Thickness(10, 8, 10, 9),
                     Margin = new Thickness(0, 0, 10, 10),
-                    MinWidth = 185,
-                    MaxWidth = 220
+                    Width = 200,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch
                 };
 
                 RewardSubmenuConfig targetSubCaptured = opensSub;
@@ -2678,17 +2820,18 @@ public class CPHInline
                 pnlSimTiles.Children.Add(tileBtn);
             }
 
-            // Build simulation diff log
+            // Build simulation diff log with numbered activation order
             var logSb = new StringBuilder();
-            logSb.AppendLine(liveMode ? "⚡ MODUS: LIVE (echte Twitch-Rewards geschaltet!)" : "🧪 MODUS: TROCKENLAUF (keine Änderung auf Twitch)");
+            logSb.AppendLine(liveMode ? "⚡ MODUS: LIVE (sequenziell auf Twitch geschaltet!)" : "🧪 MODUS: TROCKENLAUF (keine Änderung auf Twitch)");
             logSb.AppendLine("Ziel-Menü: " + eval.TargetMenuName);
+            logSb.AppendLine("Aktivierungs-Pause: " + working.EnableDelayMs + " ms pro Reward");
             logSb.AppendLine("Sichtbar: " + eval.VisibleRewards.Count + " | +EIN: " + eval.ToEnable.Count + " | -AUS: " + eval.ToDisable.Count);
             logSb.AppendLine();
             if (eval.ToEnable.Count > 0)
             {
-                logSb.AppendLine("🟢 WÜRDEN AKTIVIERT:");
+                logSb.AppendLine("🟢 AKTIVIERUNGS-REIHENFOLGE:");
                 for (int i = 0; i < eval.ToEnable.Count; i++)
-                    logSb.AppendLine("  + " + eval.ToEnable[i].Title + " [" + eval.ToEnable[i].Group + "]");
+                    logSb.AppendLine("  " + (i + 1) + ". + " + eval.ToEnable[i].Title + " [" + eval.ToEnable[i].Group + "]");
                 logSb.AppendLine();
             }
             if (eval.ToDisable.Count > 0)
@@ -2705,6 +2848,39 @@ public class CPHInline
                     logSb.AppendLine("  ! " + eval.Warnings[i]);
             }
             txtSimLog.Text = logSb.ToString().TrimEnd();
+        };
+
+        renderSimulator = delegate(string menuId)
+        {
+            if (simBusy) return;
+            syncWorkingHeaderFields();
+            bool liveMode = rbSimLive.IsChecked == true;
+
+            if (liveMode)
+            {
+                simBusy = true;
+                txtStatus.Text = "⚡ Schalte Rewards sequenziell auf Twitch (" + working.EnableDelayMs + " ms Pause)...";
+                RewardMenuSettings snap = working.Clone();
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    MenuEvaluationResult eval;
+                    ApplyMenuTransition(snap, menuId, dryRun: false, out eval);
+                    List<RewardSnapshot> refreshed = LoadLiveStreamerBotRewards(out string _);
+                    win.Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        simBusy = false;
+                        if (isWindowClosed) return;
+                        simRewards = refreshed;
+                        drawSimulatorResult(eval, true);
+                        txtStatus.Text = "⚡ Menü '" + eval.TargetMenuName + "' sequenziell auf Twitch aktiviert.";
+                    }));
+                });
+            }
+            else
+            {
+                MenuEvaluationResult eval = EvaluateMenuState(working, menuId, simRewards);
+                drawSimulatorResult(eval, false);
+            }
         };
 
         Action reloadLiveRewardsForSim = delegate
@@ -2724,6 +2900,15 @@ public class CPHInline
         };
         btnSimLoad.Click += delegate { reloadLiveRewardsForSim(); };
         btnSimReset.Click += delegate { renderSimulator(""); };
+        btnSimResetOrder.Click += delegate
+        {
+            RewardSubmenuConfig sub = FindSubmenuById(working, simCurrentMenuId);
+            if (sub != null) sub.RewardOrder = new List<string>();
+            else working.MainRewardOrder = new List<string>();
+            MenuEvaluationResult preview = EvaluateMenuState(working, simCurrentMenuId, simRewards);
+            drawSimulatorResult(preview, false);
+            txtStatus.Text = "↺ Sortierung für dieses Menü zurückgesetzt (zum Sichern auf 'Speichern' klicken).";
+        };
         btnSimShowAll.Click += delegate
         {
             if (simRewards.Count == 0) simRewards = LoadLiveStreamerBotRewards(out string _);
@@ -2984,6 +3169,7 @@ public class CPHInline
             chkOnlyKnown.IsChecked = s.OnlyManageKnownGroups;
             chkNotifySwitch.IsChecked = s.NotifyChatOnSwitch;
             chkAutoRefund.IsChecked = s.AutoRefundNavigation;
+            txtEnableDelayMs.Text = s.EnableDelayMs.ToString(CultureInfo.InvariantCulture);
             refreshSubmenuList();
             loadSelectedSubmenu();
 
