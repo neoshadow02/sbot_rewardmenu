@@ -141,6 +141,7 @@ public class CPHInline
         public string UpdateChannel { get; set; } = DefaultUpdateChannel;
         public bool CheckForUpdates { get; set; } = true;
         public bool UpdateNotifyChat { get; set; } = true;
+        public bool DebugMode { get; set; } = false;
 
         public string Language { get; set; } = "de";
         public Dictionary<string, string> CustomMessages { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -2240,22 +2241,6 @@ public class CPHInline
         <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
           <DockPanel LastChildFill=""False"">
             <StackPanel DockPanel.Dock=""Top"">
-              <TextBlock Text=""⚙️ ABLAGE &amp; EINRICHTUNG"" Style=""{StaticResource CardTitleStyle}""/>
-              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
-              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
-                <TextBlock Text=""📌 Einrichtung in Streamer.bot (1 Trigger reicht!):&#10;Die Action '[RewardMenu] Auto-Router' lauscht auf Twitch → Channel Reward Redemption und schaltet automatisch bei jedem konfigurierten Eintritts-Reward oder 'Zurück' das Menü um.&#10;&#10;💾 settings.json: plugins\sbot_rewardmenu\data\settings.json&#10;🔑 Token (privat): plugins\sbot_rewardmenu\data\github_token.txt"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
-              </Border>
-            </StackPanel>
-            <Grid DockPanel.Dock=""Bottom"">
-              <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""10""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
-              <Button x:Name=""BtnOpenPluginDir"" Grid.Column=""0"" Content=""📁 Plugin-Ordner öffnen"" Style=""{StaticResource DarkButton}""/>
-              <Button x:Name=""BtnOpenDataDir"" Grid.Column=""2"" Content=""🔑 Data / Token-Ordner öffnen"" Style=""{StaticResource DarkButton}""/>
-            </Grid>
-          </DockPanel>
-        </Border>
-        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
-          <DockPanel LastChildFill=""False"">
-            <StackPanel DockPanel.Dock=""Top"">
               <DockPanel Margin=""0,0,0,8"">
                 <TextBlock Text=""📡 LIVE-STATUS &amp; NOTFALL-STEUERUNG"" Foreground=""#D7C2FF"" FontWeight=""Bold"" FontSize=""12.5"" VerticalAlignment=""Center""/>
                 <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
@@ -2264,12 +2249,39 @@ public class CPHInline
                 </StackPanel>
               </DockPanel>
               <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
-              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,14"">
+              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
                 <TextBlock x:Name=""TxtLiveBox"" Foreground=""#E8E8F4"" FontSize=""12.5"" TextWrapping=""Wrap"" LineHeight=""20""/>
+              </Border>
+              <Border Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""6"" Padding=""10,8"" Margin=""0,0,0,12"">
+                <TextBlock Text=""📌 Einrichtung in Streamer.bot (1 Trigger reicht!):&#10;Die Action '[RewardMenu] Auto-Router' lauscht auf Twitch → Channel Reward Redemption und schaltet automatisch bei jedem konfigurierten Eintritts-Reward oder 'Zurück' das Menü um."" Style=""{StaticResource HintStyle}"" LineHeight=""17""/>
               </Border>
               <Button x:Name=""BtnForceMain"" Content=""🏠 Live auf Hauptmenü zurücksetzen"" Style=""{StaticResource AmberButton}"" Margin=""0,0,0,9""/>
             </StackPanel>
             <TextBlock DockPanel.Dock=""Bottom"" Text=""Hinweis: Änderungen werden nach Klick auf „Speichern“ sofort von allen laufenden Actions übernommen."" Style=""{StaticResource HintStyle}""/>
+          </DockPanel>
+        </Border>
+        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
+          <DockPanel LastChildFill=""False"">
+            <StackPanel DockPanel.Dock=""Top"">
+              <TextBlock Text=""🛠️ DIAGNOSE, DEBUG &amp; ABLAGE"" Style=""{StaticResource CardTitleStyle}""/>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+              <CheckBox x:Name=""ChkDebug"" Content=""Erweitertes Debug-Logging im Streamer.bot-Log aktivieren"" Margin=""0,0,0,14""/>
+              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,14"">
+                <TextBlock Text=""💾 Einheitliche Plugin-Ablagestruktur:&#10;• settings.json: plugins\sbot_rewardmenu\data\settings.json&#10;• Auto-Backups: plugins\sbot_rewardmenu\data\backups\ (letzte 10)&#10;• GitHub Token: plugins\sbot_rewardmenu\data\github_token.txt&#10;• Updates: plugins\sbot_rewardmenu\updates\&lt;ver|dev-sha&gt;\"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
+              </Border>
+            </StackPanel>
+            <StackPanel DockPanel.Dock=""Bottom"">
+              <Grid Margin=""0,0,0,8"">
+                <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""10""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
+                <Button x:Name=""BtnOpenPluginDir"" Grid.Column=""0"" Content=""📂 Plugin-Ordner"" Style=""{StaticResource DarkButton}""/>
+                <Button x:Name=""BtnOpenDataDir"" Grid.Column=""2"" Content=""📁 Data-Ordner"" Style=""{StaticResource DarkButton}""/>
+              </Grid>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""10""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
+                <Button x:Name=""BtnOpenBackupsDir"" Grid.Column=""0"" Content=""🗂️ Backups-Ordner"" Style=""{StaticResource DarkButton}""/>
+                <Button x:Name=""BtnMigrate"" Grid.Column=""2"" Content=""📋 Legacy-Migration"" Style=""{StaticResource AmberButton}""/>
+              </Grid>
+            </StackPanel>
           </DockPanel>
         </Border>
       </Grid>
@@ -2470,8 +2482,11 @@ public class CPHInline
         var btnOpenUpdDir = (Button)win.FindName("BtnOpenUpdDir");
 
         // Tab 5 controls
+        var chkDebug = (CheckBox)win.FindName("ChkDebug");
         var btnOpenPluginDir = (Button)win.FindName("BtnOpenPluginDir");
         var btnOpenDataDir = (Button)win.FindName("BtnOpenDataDir");
+        var btnOpenBackupsDir = (Button)win.FindName("BtnOpenBackupsDir");
+        var btnMigrate = (Button)win.FindName("BtnMigrate");
         var ellLiveDot = (System.Windows.Shapes.Ellipse)win.FindName("EllLiveDot");
         var txtLiveBadge = (TextBlock)win.FindName("TxtLiveBadge");
         var txtLiveBox = (TextBlock)win.FindName("TxtLiveBox");
@@ -3088,6 +3103,17 @@ public class CPHInline
             Directory.CreateDirectory(dir);
             try { Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true }); } catch { }
         };
+        btnOpenBackupsDir.Click += delegate
+        {
+            string dir = Path.GetFullPath(GetSettingsBackupDirectory());
+            Directory.CreateDirectory(dir);
+            try { Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true }); } catch { }
+        };
+        btnMigrate.Click += delegate
+        {
+            txtStatus.Text = "Keine Legacy-Einstellungen vorhanden – sbot_rewardmenu nutzt von Beginn an settings.json.";
+            MessageBox.Show(win, "Für sbot_rewardmenu wurden keine alten Global-Variable-Settings gefunden.\n\nDeine aktuelle settings.json wurde nicht verändert.", "Legacy-Migration", MessageBoxButton.OK, MessageBoxImage.Information);
+        };
         btnForceMain.Click += delegate
         {
             ReturnToMainMenu();
@@ -3191,6 +3217,7 @@ public class CPHInline
             updateRadioBorders();
             chkAutoUpd.IsChecked = s.CheckForUpdates;
             chkNotifyChat.IsChecked = s.UpdateNotifyChat;
+            chkDebug.IsChecked = s.DebugMode;
             txtUpdBannerVer.Text = $"v{ScriptVersion} ({s.UpdateChannel.ToUpperInvariant()})";
             applyChanBadge(s.UpdateChannel);
             refreshLiveStatus();
@@ -3213,6 +3240,7 @@ public class CPHInline
             working.UpdateChannel = rbChanDev.IsChecked == true ? "dev" : "stable";
             working.CheckForUpdates = chkAutoUpd.IsChecked == true;
             working.UpdateNotifyChat = chkNotifyChat.IsChecked == true;
+            working.DebugMode = chkDebug.IsChecked == true;
             working.Normalize();
 
             if (SaveSettingsWithBackup(working, true))
