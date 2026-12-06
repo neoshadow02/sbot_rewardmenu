@@ -1089,9 +1089,16 @@ public class CPHInline
             }
 
             RewardMenuSettings defaults = RewardMenuSettings.CreateDefaults();
+            if (HasLegacySettings())
+                CPH.LogInfo($"{LogTag} Legacy settings detected; using defaults.");
             SaveSettingsWithBackupInternal(defaults, false);
             return defaults;
         }
+    }
+
+    private bool HasLegacySettings()
+    {
+        return false;
     }
 
     private bool SaveSettingsWithBackup(RewardMenuSettings settings, bool createBackup = true)
