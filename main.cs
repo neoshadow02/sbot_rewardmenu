@@ -2553,7 +2553,7 @@ public class CPHInline
                 <TextBlock x:Name=""TxtLiveBox"" Foreground=""#E8E8F4"" FontSize=""12.5"" TextWrapping=""Wrap"" LineHeight=""20""/>
               </Border>
               <Border Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""6"" Padding=""10,8"" Margin=""0,0,0,12"">
-                <TextBlock Text=""📌 Einrichtung in Streamer.bot (1 Trigger reicht!):&#10;Die Action '[RewardMenu] Auto-Router' lauscht auf Twitch → Channel Reward Redemption und schaltet automatisch bei jedem konfigurierten Eintritts-Reward oder 'Zurück' das Menü um."" Style=""{StaticResource HintStyle}"" LineHeight=""17""/>
+                <TextBlock Text=""📌 Einrichtung in Streamer.bot (1 Trigger reicht!):&#10;Die Action '[Reward Menu] - Auto-Router (All Rewards)' lauscht auf Twitch → Channel Reward Redemption und schaltet automatisch bei jedem konfigurierten Eintritts-Reward oder 'Zurück' das Menü um."" Style=""{StaticResource HintStyle}"" LineHeight=""17""/>
               </Border>
               <Button x:Name=""BtnForceMain"" Content=""🏠 Live auf Hauptmenü zurücksetzen"" Style=""{StaticResource AmberButton}"" Margin=""0,0,0,9""/>
             </StackPanel>
