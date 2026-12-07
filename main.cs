@@ -601,15 +601,16 @@ public class CPHInline
 
     private static List<RewardSnapshot> ApplyConfiguredOrder(List<RewardSnapshot> items, List<string> order)
     {
-        if (items == null || items.Count <= 1 || order == null || order.Count == 0)
+        if (items == null || items.Count <= 1)
             return items;
 
-        var indexed = new List<KeyValuePair<int, RewardSnapshot>>(items.Count);
+        var entries = new List<Tuple<int, int, int, RewardSnapshot>>(items.Count);
         for (int i = 0; i < items.Count; i++)
         {
             RewardSnapshot r = items[i];
+            int cost = r != null ? r.Cost : int.MaxValue;
             int rank = int.MaxValue;
-            if (r != null && !string.IsNullOrEmpty(r.Title))
+            if (order != null && order.Count > 0 && r != null && !string.IsNullOrEmpty(r.Title))
             {
                 for (int oi = 0; oi < order.Count; oi++)
                 {
@@ -620,36 +621,92 @@ public class CPHInline
                     }
                 }
             }
-            indexed.Add(new KeyValuePair<int, RewardSnapshot>(rank, r));
+            entries.Add(Tuple.Create(cost, rank, i, r));
         }
 
-        // Stable sort by configured rank (unordered rewards keep their original order at the end)
-        var result = new List<RewardSnapshot>(items.Count);
-        for (int i = 0; i < indexed.Count; i++)
+        // Primary: Twitch always sorts by Cost ascending.
+        // Secondary (same Cost): user-defined RewardOrder rank.
+        // Tertiary: original stable index.
+        entries.Sort(delegate(Tuple<int, int, int, RewardSnapshot> a, Tuple<int, int, int, RewardSnapshot> b)
         {
-            int bestIdx = i;
-            for (int j = i + 1; j < indexed.Count; j++)
-            {
-                if (indexed[j].Key < indexed[bestIdx].Key)
-                    bestIdx = j;
-            }
-            if (bestIdx != i)
-            {
-                KeyValuePair<int, RewardSnapshot> tmp = indexed[bestIdx];
-                indexed.RemoveAt(bestIdx);
-                indexed.Insert(i, tmp);
-            }
-            result.Add(indexed[i].Value);
-        }
+            int c = a.Item1.CompareTo(b.Item1);
+            if (c != 0) return c;
+            c = a.Item2.CompareTo(b.Item2);
+            if (c != 0) return c;
+            return a.Item3.CompareTo(b.Item3);
+        });
+
+        var result = new List<RewardSnapshot>(items.Count);
+        for (int i = 0; i < entries.Count; i++)
+            result.Add(entries[i].Item4);
         return result;
     }
 
-    private bool ApplyMenuTransition(RewardMenuSettings s, string targetMenuId, bool dryRun, out MenuEvaluationResult eval)
+    private bool ApplyMenuTransition(RewardMenuSettings s, string targetMenuId, bool dryRun, out MenuEvaluationResult eval, bool forceReorder = false)
     {
         List<RewardSnapshot> rewards = LoadLiveStreamerBotRewards(out string loadErr);
         eval = EvaluateMenuState(s, targetMenuId, rewards);
         if (!string.IsNullOrEmpty(loadErr))
             eval.Warnings.Add(loadErr);
+
+        // Ensure same-cost groups with a custom RewardOrder are disabled & re-enabled
+        // in exact configured order when forceReorder is requested or when a group is partially active.
+        RewardSubmenuConfig targetSub = FindSubmenuById(s, eval.TargetMenuId);
+        List<string> configuredOrder = targetSub != null ? targetSub.RewardOrder : (s != null ? s.MainRewardOrder : null);
+        if (configuredOrder != null && configuredOrder.Count > 0 && eval.VisibleRewards.Count > 1)
+        {
+            var costGroups = new Dictionary<int, List<RewardSnapshot>>();
+            for (int i = 0; i < eval.VisibleRewards.Count; i++)
+            {
+                RewardSnapshot r = eval.VisibleRewards[i];
+                if (r == null) continue;
+                if (s != null && s.OnlyManageOwnedRewards && !r.IsOurs) continue;
+                if (!costGroups.TryGetValue(r.Cost, out List<RewardSnapshot> grp))
+                {
+                    grp = new List<RewardSnapshot>();
+                    costGroups[r.Cost] = grp;
+                }
+                grp.Add(r);
+            }
+
+            bool addedAny = false;
+            foreach (KeyValuePair<int, List<RewardSnapshot>> kv in costGroups)
+            {
+                List<RewardSnapshot> grp = kv.Value;
+                if (grp.Count <= 1) continue;
+
+                bool hasOrderedItem = false;
+                bool hasEnabled = false;
+                bool hasDisabled = false;
+                for (int i = 0; i < grp.Count; i++)
+                {
+                    if (ContainsIgnoreCase(configuredOrder, grp[i].Title)) hasOrderedItem = true;
+                    if (grp[i].Enabled) hasEnabled = true;
+                    else hasDisabled = true;
+                }
+
+                if (!hasOrderedItem) continue;
+                if (!forceReorder && !(hasEnabled && hasDisabled)) continue;
+
+                for (int i = 0; i < grp.Count; i++)
+                {
+                    RewardSnapshot r = grp[i];
+                    if (r.Enabled && !ContainsRewardById(eval.ToDisable, r.Id))
+                    {
+                        eval.ToDisable.Add(r);
+                        addedAny = true;
+                    }
+                    if (!ContainsRewardById(eval.ToEnable, r.Id))
+                    {
+                        eval.ToEnable.Add(r);
+                        addedAny = true;
+                    }
+                }
+            }
+
+            if (addedAny)
+                eval.ToEnable = ApplyConfiguredOrder(eval.ToEnable, configuredOrder);
+        }
 
         if (dryRun)
             return true;
@@ -684,6 +741,17 @@ public class CPHInline
         }
 
         return true;
+    }
+
+    private static bool ContainsRewardById(List<RewardSnapshot> list, string rewardId)
+    {
+        if (list == null || string.IsNullOrEmpty(rewardId)) return false;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i] != null && string.Equals(list[i].Id, rewardId, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private void TryRefundCurrentRedemptionIfConfigured(RewardMenuSettings s)
@@ -2364,6 +2432,7 @@ public class CPHInline
                 <TextBlock Text=""🎮 TWITCH-KANALPUNKTE VORSCHAU (KLICKBAR &amp; SORTIERBAR!)"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
                 <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
                   <TextBlock x:Name=""TxtSimCount"" Text=""0 Rewards geladen"" Style=""{StaticResource HintStyle}"" VerticalAlignment=""Center"" Margin=""0,0,10,0""/>
+                  <Button x:Name=""BtnSimApplyOrder"" Content=""⚡ Reihenfolge auf Twitch"" Style=""{StaticResource GreenButton}"" Padding=""8,3"" Margin=""0,0,6,0"" ToolTip=""Deaktiviert und aktiviert Rewards gleicher Kosten in exakt dieser Reihenfolge live auf Twitch""/>
                   <Button x:Name=""BtnSimResetOrder"" Content=""↺ Sortierung"" Style=""{StaticResource DarkButton}"" Padding=""8,3""/>
                 </StackPanel>
               </DockPanel>
@@ -2884,6 +2953,7 @@ public class CPHInline
         var rbSimLive = (RadioButton)win.FindName("RbSimLive");
         var btnSimLoad = (Button)win.FindName("BtnSimLoad");
         var btnSimReset = (Button)win.FindName("BtnSimReset");
+        var btnSimApplyOrder = (Button)win.FindName("BtnSimApplyOrder");
         var btnSimResetOrder = (Button)win.FindName("BtnSimResetOrder");
         var txtSimBreadcrumb = (TextBlock)win.FindName("TxtSimBreadcrumb");
         var txtSimCount = (TextBlock)win.FindName("TxtSimCount");
@@ -3143,6 +3213,11 @@ public class CPHInline
         Action<string, List<RewardSnapshot>, int, int> moveRewardInOrder = delegate(string menuId, List<RewardSnapshot> currentVisible, int fromIdx, int toIdx)
         {
             if (currentVisible == null || fromIdx < 0 || toIdx < 0 || fromIdx >= currentVisible.Count || toIdx >= currentVisible.Count) return;
+            if (currentVisible[fromIdx].Cost != currentVisible[toIdx].Cost)
+            {
+                txtStatus.Text = "Hinweis: Twitch sortiert immer zuerst nach Preis — Verschieben ist nur innerhalb gleicher Kosten (" + currentVisible[fromIdx].Cost + " Pkt.) möglich.";
+                return;
+            }
             var newOrder = new List<string>(currentVisible.Count);
             for (int i = 0; i < currentVisible.Count; i++)
                 newOrder.Add(currentVisible[i].Title ?? "");
@@ -3154,7 +3229,7 @@ public class CPHInline
             if (sub != null) sub.RewardOrder = newOrder;
             else working.MainRewardOrder = newOrder;
 
-            txtStatus.Text = "Reihenfolge geändert: '" + moved + "' → Position #" + (toIdx + 1) + " (zum Sichern auf 'Speichern' klicken).";
+            txtStatus.Text = "Reihenfolge (" + currentVisible[fromIdx].Cost + " Pkt.) geändert: '" + moved + "' → #" + (toIdx + 1) + " ('⚡ Reihenfolge auf Twitch' oder 'Speichern' klicken).";
             // Redraw in dry-run preview without re-toggling Twitch immediately
             MenuEvaluationResult preview = EvaluateMenuState(working, menuId, simRewards);
             drawSimulatorResult(preview, false);
@@ -3203,6 +3278,8 @@ public class CPHInline
                 SolidColorBrush tileBd = isBack ? brush(180, 116, 9) : (opensSub != null ? brush(145, 70, 255) : brush(58, 58, 76));
 
                 int idxCaptured = i;
+                bool canMoveLeft = (i > 0 && eval.VisibleRewards[i - 1].Cost == r.Cost);
+                bool canMoveRight = (i < eval.VisibleRewards.Count - 1 && eval.VisibleRewards[i + 1].Cost == r.Cost);
                 var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
                 var movePanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
                 DockPanel.SetDock(movePanel, Dock.Right);
@@ -3213,7 +3290,10 @@ public class CPHInline
                     Width = 22, Height = 20, Padding = new Thickness(0), Margin = new Thickness(0, 0, 3, 0),
                     FontSize = 10, Background = brush(38, 38, 52), Foreground = brush(220, 220, 238),
                     BorderBrush = brush(66, 66, 86), BorderThickness = new Thickness(1),
-                    IsEnabled = (i > 0), ToolTip = "Nach links / früher aktivieren"
+                    IsEnabled = canMoveLeft,
+                    ToolTip = canMoveLeft
+                        ? "Nach links / früher aktivieren (gleiche Kosten: " + r.Cost + " Pkt.)"
+                        : "Twitch sortiert immer zuerst nach Preis — Verschieben nur innerhalb gleicher Kosten (" + r.Cost + " Pkt.) möglich"
                 };
                 btnLeft.Click += delegate(object sObj, RoutedEventArgs eArgs)
                 {
@@ -3227,7 +3307,10 @@ public class CPHInline
                     Width = 22, Height = 20, Padding = new Thickness(0),
                     FontSize = 10, Background = brush(38, 38, 52), Foreground = brush(220, 220, 238),
                     BorderBrush = brush(66, 66, 86), BorderThickness = new Thickness(1),
-                    IsEnabled = (i < eval.VisibleRewards.Count - 1), ToolTip = "Nach rechts / später aktivieren"
+                    IsEnabled = canMoveRight,
+                    ToolTip = canMoveRight
+                        ? "Nach rechts / später aktivieren (gleiche Kosten: " + r.Cost + " Pkt.)"
+                        : "Twitch sortiert immer zuerst nach Preis — Verschieben nur innerhalb gleicher Kosten (" + r.Cost + " Pkt.) möglich"
                 };
                 btnRight.Click += delegate(object sObj, RoutedEventArgs eArgs)
                 {
@@ -3318,16 +3401,16 @@ public class CPHInline
             logSb.AppendLine();
             if (eval.ToEnable.Count > 0)
             {
-                logSb.AppendLine("🟢 AKTIVIERUNGS-REIHENFOLGE:");
+                logSb.AppendLine("🟢 AKTIVIERUNGS-REIHENFOLGE (Preis ↑ → Wunschreihenfolge):");
                 for (int i = 0; i < eval.ToEnable.Count; i++)
-                    logSb.AppendLine("  " + (i + 1) + ". + " + eval.ToEnable[i].Title + " [" + eval.ToEnable[i].Group + "]");
+                    logSb.AppendLine("  " + (i + 1) + ". + " + eval.ToEnable[i].Title + " [" + eval.ToEnable[i].Group + "] (" + eval.ToEnable[i].Cost + " Pkt.)");
                 logSb.AppendLine();
             }
             if (eval.ToDisable.Count > 0)
             {
                 logSb.AppendLine("🔴 WÜRDEN DEAKTIVIERT:");
                 for (int i = 0; i < eval.ToDisable.Count; i++)
-                    logSb.AppendLine("  - " + eval.ToDisable[i].Title + " [" + eval.ToDisable[i].Group + "]");
+                    logSb.AppendLine("  - " + eval.ToDisable[i].Title + " [" + eval.ToDisable[i].Group + "] (" + eval.ToDisable[i].Cost + " Pkt.)");
                 logSb.AppendLine();
             }
             if (eval.Warnings.Count > 0)
@@ -3339,6 +3422,29 @@ public class CPHInline
             txtSimLog.Text = logSb.ToString().TrimEnd();
         };
 
+        Action<string, bool> runLiveSimulatorApply = delegate(string menuId, bool forceReorder)
+        {
+            if (simBusy) return;
+            syncWorkingHeaderFields();
+            simBusy = true;
+            txtStatus.Text = "⚡ Schalte Rewards sequenziell auf Twitch (" + working.EnableDelayMs + " ms Pause)...";
+            RewardMenuSettings snap = working.Clone();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                MenuEvaluationResult eval;
+                ApplyMenuTransition(snap, menuId, dryRun: false, out eval, forceReorder: forceReorder);
+                List<RewardSnapshot> refreshed = LoadLiveStreamerBotRewards(out string _);
+                win.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    simBusy = false;
+                    if (isWindowClosed) return;
+                    simRewards = refreshed;
+                    drawSimulatorResult(eval, true);
+                    txtStatus.Text = "⚡ Menü '" + eval.TargetMenuName + "' in Wunschreihenfolge auf Twitch aktiviert.";
+                }));
+            });
+        };
+
         renderSimulator = delegate(string menuId)
         {
             if (simBusy) return;
@@ -3347,23 +3453,7 @@ public class CPHInline
 
             if (liveMode)
             {
-                simBusy = true;
-                txtStatus.Text = "⚡ Schalte Rewards sequenziell auf Twitch (" + working.EnableDelayMs + " ms Pause)...";
-                RewardMenuSettings snap = working.Clone();
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    MenuEvaluationResult eval;
-                    ApplyMenuTransition(snap, menuId, dryRun: false, out eval);
-                    List<RewardSnapshot> refreshed = LoadLiveStreamerBotRewards(out string _);
-                    win.Dispatcher.BeginInvoke(new Action(delegate
-                    {
-                        simBusy = false;
-                        if (isWindowClosed) return;
-                        simRewards = refreshed;
-                        drawSimulatorResult(eval, true);
-                        txtStatus.Text = "⚡ Menü '" + eval.TargetMenuName + "' sequenziell auf Twitch aktiviert.";
-                    }));
-                });
+                runLiveSimulatorApply(menuId, true);
             }
             else
             {
@@ -3389,6 +3479,7 @@ public class CPHInline
         };
         btnSimLoad.Click += delegate { reloadLiveRewardsForSim(); };
         btnSimReset.Click += delegate { renderSimulator(""); };
+        btnSimApplyOrder.Click += delegate { runLiveSimulatorApply(simCurrentMenuId, true); };
         btnSimResetOrder.Click += delegate
         {
             RewardSubmenuConfig sub = FindSubmenuById(working, simCurrentMenuId);
