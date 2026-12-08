@@ -17,7 +17,7 @@ Universeller **Twitch Channel Point Reward Menu Controller** für **Streamer.bot
   2. **2. Menü-Simulator** *(echte Streamer.bot-Rewards laden, im sicheren **Trockenlauf** oder **Live auf Twitch** durch alle Menüs klicken, Rewards pro Menü sortieren & Diff-Protokoll prüfen)*
   3. **3. Sprache & Texte** *(8 Sprachen + `custom`, Vorlagen-Übernahme, klickbare Platzhalter-Chips & Live-Chat-Vorschau)*
   4. **4. Update & Kanal** *(2-Spalten-Layout: `Stable` / `Dev`-Kanal, 3-Farben-Ampel-Statusbanner mit automatischem GitHub-Abgleich, 1-Klick-Download & **Rollback auf Stable**)*
-  5. **5. System & Status** *(1s-Live-Status, Debug-Logging, einheitliche Ablagepfade, Ordner-Schnellzugriffe & Legacy-Migration)*
+  5. **5. System & Status** *(1s-Live-Status, Notfall-Reset aufs Hauptmenü, Debug-Logging, einheitliche Ablagepfade, Ordner-Schnellzugriffe & Legacy-Migration)*
   6. **6. Changelog** *(asynchroner GitHub-Verlauf für `Dev-Commits` & `Releases`)*
 - **📂 Unbegrenzte & verschachtelbare Submenüs:** Gruppiere beliebig viele Twitch-Kanalpunkte-Rewards in übersichtliche Untermenüs (z. B. `[OCARINA]`, `[WINDWAKER]`, Soundboards, Kamera-Effekte) — inklusive optionalem **„Zurück“-Button**, mehrstufiger Verschachtelung (`ParentMenuId`) und optional sichtbarem Hauptmenü (`KeepMainVisible`).
 - **⚡ Universeller 1-Trigger Auto-Router:** Eine einzige Action (`[Reward Menu] - Auto-Router (All Rewards)`) erkennt automatisch jeden konfigurierten Eintritts-Reward und den „Zurück“-Button — ohne für jedes Submenü eigene Streamer.bot-Actions anlegen zu müssen.
@@ -25,7 +25,7 @@ Universeller **Twitch Channel Point Reward Menu Controller** für **Streamer.bot
 - **🛡️ Sicherer Betrieb & Auto-Refund:** Schützt auf Wunsch fremde/nicht verwaltete Rewards (`OnlyManageKnownGroups`) sowie nicht von Streamer.bot erstellte Rewards (`OnlyManageOwnedRewards` / `IsOurs`) und erstattet optional Navigations-Klicks automatisch (`AutoRefundNavigation`).
 - **💾 Zentrale JSON-Persistenz & Auto-Backups:** Atomares Speichern unter `plugins\sbot_rewardmenu\data\settings.json` inkl. Backup-Rotation (letzte 10 unter `data\backups\`).
 - **🌍 8 eingebaute Sprachen + `custom`:** `de`, `en`, `es`, `fr`, `pt-br`, `tr`, `nl`, `pl` sowie frei anpassbare Platzhalter-Texte.
-- **🔄 Dual-Channel GitHub Auto-Updater (Broadcaster-only):** Automatische 24h-Prüfung, `!rmUpdate [stable|dev]` & 1-Klick-Download via `!rmGetUpdate [force] [full] [stable|dev]` inkl. Rollback.
+- **🔄 Dual-Channel GitHub Auto-Updater (Broadcaster-only):** Automatische 24h-Prüfung, `!rmUpdate` & 1-Klick-Download via `!rmGetUpdate [force] [full] [stable|dev|rollback]` inkl. Rollback.
 
 ---
 
@@ -54,11 +54,11 @@ Universeller **Twitch Channel Point Reward Menu Controller** für **Streamer.bot
 
 ### Installation in 5 Schritten
 1. **Import-String kopieren & importieren:** Kopiere den kompletten String aus [`import.sb`](import.sb) (oder aus dem Block unten) → **Streamer.bot** → oben links **Import** → einfügen (**Strg+V**) → **Import**.
-2. **Referenzen prüfen & kompilieren (PFLICHT):** Öffne **`[Reward Menu] - Core - Main Engine`** (Gruppe `[sbot_rewardmenu] Reward Menu`) → Doppelklick auf **Execute C# Code** → Tab **References** → **Find Refs** klicken (stellt alle 8 Core- + WPF-Referenzen sicher) → **Save and Compile** *(oben rechts muss `Compiled successfully` erscheinen)*.
-3. **Auto-Router-Trigger verbinden (PFLICHT):** Öffne die Action **`[Reward Menu] - Auto-Router (All Rewards)`** → rechts unter **Triggers** Rechtsklick → **Twitch → Channel Reward → Reward Redemption** *(ohne Filter / für alle Rewards)* hinzufügen.
+2. **Referenzen prüfen & kompilieren (PFLICHT):** Öffne **`[Reward Menu] - Core - Main Engine`** (Gruppe `[sbot_rewardmenu] Reward Menu - Core`) → Doppelklick auf **Execute C# Code** → Tab **References** → **Find Refs** klicken (stellt alle 8 Core- + WPF-Referenzen sicher) → **Save and Compile** *(oben rechts muss `Compiled successfully` erscheinen)*.
+3. **Auto-Router-Trigger verbinden (PFLICHT):** Öffne die Action **`[Reward Menu] - Auto-Router (All Rewards)`** (Gruppe `[sbot_rewardmenu] Reward Menu - Routing`) → rechts unter **Triggers** Rechtsklick → **Twitch → Channel Reward → Reward Redemption** *(ohne Filter / für alle Rewards)* hinzufügen.
    - *Optional empfohlen:* In der Action **`[Reward Menu] - Return To Main Menu`** zusätzlich den Trigger **Twitch → Stream Online** (oder **Core → Startup**) hinterlegen, damit dein Kanal zu Stream-Beginn immer sauber im Hauptmenü startet.
-4. **Settings-GUI öffnen & Menüs konfigurieren:** Öffne **`[Reward Menu] - Settings GUI - Open GUI`** → Rechtsklick auf den **Test Trigger** → **Test Trigger** → auf **🔄 Rewards laden** klicken → Hauptmenü-Gruppen, „Zurück“-Reward und Submenüs auswählen → im Tab **2. Menü-Simulator** im Trockenlauf testen → **💾 Speichern**.
-5. **Commands aktivieren:** Unter **Commands** die importierten Broadcaster-Befehle (`!rmUpdate`, `!rmGetUpdate`) aktivieren *(Streamer.bot deaktiviert importierte Commands standardmäßig)*.
+4. **Settings-GUI öffnen & Menüs konfigurieren:** Öffne **`[Reward Menu] - Settings GUI - Open GUI`** (Gruppe `[sbot_rewardmenu] Reward Menu - Settings GUI`) → Rechtsklick auf den **Test Trigger** → **Test Trigger** → auf **🔄 Rewards laden** klicken → Hauptmenü-Gruppen, „Zurück“-Reward und Submenüs auswählen → im Tab **2. Menü-Simulator** im Trockenlauf testen → **💾 Speichern**.
+5. **Commands aktivieren:** Unter **Commands** (Gruppe `[sbot_rewardmenu] Reward Menu`) die importierten Broadcaster-Befehle (`!rmUpdate`, `!rmGetUpdate`) aktivieren *(Streamer.bot deaktiviert importierte Commands standardmäßig)*.
 
 <details>
 <summary><b>📦 Vollständigen Streamer.bot Import-String anzeigen (import.sb — v1.0.0-dev)</b></summary>
@@ -135,23 +135,23 @@ Mit `sbot_rewardmenu` verwandelst du deine Twitch-Kanalpunkte-Liste in ein **üb
 ### Tabs 3–6 (Standard-Module)
 - **3. Sprache & Texte:** 8 eingebaute Sprachen + `custom`-Editor mit Platzhalter-Chips und Live-Chat-Vorschau.
 - **4. Update & Kanal:** Kanalwahl (`Stable` / `Dev`), automatischer asynchroner GitHub-Abgleich mit 3-Farben-Statusbanner (Grün / Orange / Rot), 1-Klick-Download & Rollback.
-- **5. System & Status:** 1s-Live-Status, `settings.json` von Disk neu laden, Debug-Logging, Ablage-Schnellzugriffe & Legacy-Migration.
+- **5. System & Status:** 1s-Live-Status, Notfall-Reset (**🏠 Live auf Hauptmenü zurücksetzen**), Debug-Logging, Ablage-Schnellzugriffe (`Plugin`-, `Data`- & `Backups`-Ordner) & Legacy-Migration.
 - **6. Changelog:** Asynchroner GitHub-Commit- und Release-Verlauf.
 
 ---
 
 ## ⚙️ Importierte Actions & C#-Einstiegspunkte
 
-Alle Actions liegen übersichtlich in der Gruppe **`[sbot_rewardmenu] Reward Menu`**:
+Die **6 Actions** sind in **3 Action-Gruppen** organisiert *(die beiden Chat-Commands `!rmUpdate` und `!rmGetUpdate` liegen unter **Commands** in der Gruppe `[sbot_rewardmenu] Reward Menu`)*:
 
-| Action | Methode | Trigger | Zweck |
-| :--- | :--- | :--- | :--- |
-| **`[Reward Menu] - Core - Main Engine`** | `Execute()` *(→ `ReturnToMainMenu`)* | – | Zentrale C#-Engine (enthält Logik, GUI, Simulator, i18n & Updater) |
-| **`[Reward Menu] - Settings GUI - Open GUI`** | `OpenSettingsGui()` | Test Trigger | Öffnet die native WPF Dark-Mode Settings-GUI |
-| **`[Reward Menu] - Auto-Router (All Rewards)`** | `HandleRewardRedemption()` | *Twitch → Reward Redemption* *(einmalig zuweisen)* | Erkennt automatisch jeden Submenü-Eintritts-Reward und den „Zurück“-Button |
-| **`[Reward Menu] - Return To Main Menu`** | `ReturnToMainMenu()` | Test Trigger *(optional: Stream Online)* | Schaltet sofort zurück ins Hauptmenü & führt ggf. den 24h-Update-Check aus |
-| **`[Reward Menu] - Core - Update Check (!rmUpdate)`** | `CheckUpdateManual()` | Command `!rmUpdate` | Manueller GitHub-Update-Check (Broadcaster-only) |
-| **`[Reward Menu] - Core - Update Download (!rmGetUpdate)`** | `DownloadUpdate()` | Command `!rmGetUpdate` | 1-Klick-Download von `update.sb` / `import.sb` (Broadcaster-only) |
+| Action | Gruppe | Methode | Trigger | Zweck |
+| :--- | :--- | :--- | :--- | :--- |
+| **`[Reward Menu] - Core - Main Engine`** | `[sbot_rewardmenu] Reward Menu - Core` | `Execute()` *(→ `ReturnToMainMenu`)* | – | Zentrale C#-Engine (enthält Logik, GUI, Simulator, i18n & Updater) |
+| **`[Reward Menu] - Core - Update Check (!rmUpdate)`** | `[sbot_rewardmenu] Reward Menu - Core` | `CheckUpdateManual()` | Command `!rmUpdate` | Manueller GitHub-Update-Check (Broadcaster-only) |
+| **`[Reward Menu] - Core - Update Download (!rmGetUpdate)`** | `[sbot_rewardmenu] Reward Menu - Core` | `DownloadUpdate()` | Command `!rmGetUpdate` | 1-Klick-Download von `update.sb` / `import.sb` (Broadcaster-only) |
+| **`[Reward Menu] - Settings GUI - Open GUI`** | `[sbot_rewardmenu] Reward Menu - Settings GUI` | `OpenSettingsGui()` | Test Trigger | Öffnet die native WPF Dark-Mode Settings-GUI |
+| **`[Reward Menu] - Auto-Router (All Rewards)`** | `[sbot_rewardmenu] Reward Menu - Routing` | `HandleRewardRedemption()` | *Twitch → Reward Redemption* *(einmalig zuweisen)* | Erkennt automatisch jeden Submenü-Eintritts-Reward und den „Zurück“-Button |
+| **`[Reward Menu] - Return To Main Menu`** | `[sbot_rewardmenu] Reward Menu - Routing` | `ReturnToMainMenu()` | Test Trigger *(optional: Stream Online)* | Schaltet sofort zurück ins Hauptmenü & führt ggf. den 24h-Update-Check aus |
 
 > **💡 Bonus für eigene Actions (Stream Deck, Chat-Befehle, Timer):**
 > Du kannst jederzeit aus einer eigenen Streamer.bot-Action per **Execute C# Method** die Methode **`OpenMenuById`** in `[Reward Menu] - Core - Main Engine` aufrufen und vorher über **Set Argument** das Argument `menuId` auf die gewünschte Submenü-ID (z. B. `ocarina`) setzen — ein leeres `menuId` schaltet zurück ins Hauptmenü.
@@ -182,7 +182,7 @@ Alle Laufzeit- und Updater-Variablen sind auch direkt in **Tab 1 → `🔧 Erwei
 
 In Tab **3. Sprache & Texte** der Settings-GUI stellst du die Sprache zentral ein *(gespeichert in `plugins\sbot_rewardmenu\data\settings.json`)*:
 - **Eingebaute Sprachen:** `de` (Standard), `en`, `es`, `fr`, `pt-br`, `tr`, `nl`, `pl`
-- **Benutzerdefiniert (`custom`):** Über **📋 Vorlage übernehmen** eine beliebige Sprache als Basis kopieren und alle 12 Meldungstexte (`rmMsgMenuOpened`, `rmMsgReturnedMain`, `rmMsgMenuNotFound`, `rmMsgPermissionDenied`, `rmMsgUpdate*`) mit klickbaren Platzhalter-Chips (`%menu%`, `%user%`, `%currentVersion%`, `%latestVersion%`, `%filePath%`, `%url%`) und Live-Chat-Vorschau anpassen.
+- **Benutzerdefiniert (`custom`):** Über **📋 Vorlage in Custom übernehmen** eine beliebige Sprache als Basis kopieren und alle 12 Meldungstexte (`rmMsgMenuOpened`, `rmMsgReturnedMain`, `rmMsgMenuNotFound`, `rmMsgPermissionDenied`, `rmMsgUpdate*`) mit klickbaren Platzhalter-Chips (`%menu%`, `%user%`, `%currentVersion%`, `%latestVersion%`, `%filePath%`, `%url%`) und Live-Chat-Vorschau anpassen.
 
 ---
 
@@ -195,11 +195,11 @@ In Tab **3. Sprache & Texte** der Settings-GUI stellst du die Sprache zentral ei
 
 | Befehl | Berechtigung | Beschreibung |
 | :--- | :--- | :--- |
-| `!rmUpdate [stable\|dev]` | **Nur Broadcaster** *(oder Editor-Test)* | Prüft im aktiven bzw. angegebenen Kanal gegen GitHub (15s Cooldown) |
+| `!rmUpdate` | **Nur Broadcaster** *(oder Editor-Test)* | Prüft im aktiven Update-Kanal gegen GitHub (15s Cooldown) |
 | `!rmGetUpdate` | **Nur Broadcaster** *(oder Editor-Test)* | Lädt `update.sb` nach `plugins\sbot_rewardmenu\updates\<ver\|dev-sha>\update.sb` & kopiert in die Zwischenablage |
 | `!rmGetUpdate force` | **Nur Broadcaster** *(oder Editor-Test)* | Erzwingt den Download auch wenn bereits aktuell |
 | `!rmGetUpdate force full` | **Nur Broadcaster** *(oder Editor-Test)* | Lädt gezielt das komplette `import.sb` herunter |
-| `!rmGetUpdate stable` | **Nur Broadcaster** *(oder Editor-Test)* | **Rollback / Wechsel auf Stable:** Lädt das neueste Stable-Release auch von `-dev`-Builds |
+| `!rmGetUpdate stable` *(oder `rollback`)* | **Nur Broadcaster** *(oder Editor-Test)* | **Rollback / Wechsel auf Stable:** Lädt das neueste Stable-Release auch von `-dev`-Builds *(analog `!rmGetUpdate dev` für den Dev-Kanal)* |
 
 ### 🔐 Privates GitHub-Repository: Token erforderlich!
 - Ohne Token liefert GitHub bei privaten Repositories **HTTP 404** (Hinweis erscheint automatisch im Streamer.bot-Log und im Update-Tab).
