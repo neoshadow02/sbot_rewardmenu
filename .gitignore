@@ -22,3 +22,5 @@ sounds/
 *.wav
 *.ogg
 settings.json
+
+*_jwt.txt
