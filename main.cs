@@ -24,8 +24,8 @@ public class CPHInline
     // =========================================================================
     // PROJECT & UPDATE CONSTANTS
     // =========================================================================
-    private const string ScriptVersion = "1.0.0-dev";
-    private const string DefaultUpdateChannel = "dev";
+    private const string ScriptVersion = "1.0.0";
+    private const string DefaultUpdateChannel = "stable";
     private const string GitHubRepoOwner = "neoshadow02";
     private const string GitHubRepoName = "sbot_rewardmenu";
     private const string GitHubRepoUrl = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName;
@@ -194,7 +194,7 @@ public class CPHInline
             if (EnableDelayMs < 0) EnableDelayMs = 0;
             if (EnableDelayMs > 2000) EnableDelayMs = 2000;
             if (MainRewardOrder == null) MainRewardOrder = new List<string>();
-            UpdateChannel = string.Equals((UpdateChannel ?? "").Trim(), "stable", StringComparison.OrdinalIgnoreCase) ? "stable" : "dev";
+            UpdateChannel = string.Equals((UpdateChannel ?? "").Trim(), "dev", StringComparison.OrdinalIgnoreCase) ? "dev" : "stable";
             Language = string.IsNullOrWhiteSpace(Language) ? "de" : Language.Trim().ToLowerInvariant();
             if (Submenus == null) Submenus = new List<RewardSubmenuConfig>();
             for (int i = 0; i < Submenus.Count; i++)
