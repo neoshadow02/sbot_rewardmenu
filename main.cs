@@ -3883,21 +3883,56 @@ public class CPHInline
             string ch = rbChanDev.IsChecked == true ? "dev" : "stable";
             runAsyncUpdateCheck(ch, true);
         };
+        Action saveGuiSettingsSilent = null;
+
         btnDlUpd.Click += delegate
         {
             string ch = rbChanDev.IsChecked == true ? "dev" : "stable";
             UpdateDownloadResult dl = PerformUpdateDownload(true, false, ch, ch == "stable");
             styleUpdateBanner(dl.Success ? "ok" : "outdated");
-            txtUpdResult.Text = !dl.Success
-                ? ("❌ Download fehlgeschlagen: " + dl.ErrorMessage)
-                : ("✅ Gespeichert: " + FormatChatSafePath(dl.FilePath, false) + (dl.CopiedToClipboard ? " (in Zwischenablage!)" : ""));
+            if (!dl.Success)
+            {
+                txtUpdResult.Text = "❌ Download fehlgeschlagen: " + dl.ErrorMessage;
+                MessageBox.Show(win, "Update-Download fehlgeschlagen:\n" + dl.ErrorMessage, "Update fehlgeschlagen", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else
+            {
+                if (!dl.CopiedToClipboard && !string.IsNullOrEmpty(dl.FilePath) && File.Exists(dl.FilePath))
+                {
+                    try { Clipboard.SetText(File.ReadAllText(dl.FilePath, Encoding.UTF8)); } catch { }
+                }
+                if (saveGuiSettingsSilent != null) saveGuiSettingsSilent();
+                string version = "v" + dl.DisplayVersion;
+                string msg = "Update " + version + " gespeichert (" + FormatChatSafePath(dl.FilePath, false) + ") & in Zwischenablage kopiert!\n\nIn Streamer.bot: Import → Strg+V → Overwrite Existing → Import.\n\nAlle Einstellungen wurden gespeichert und dieses Fenster wird jetzt automatisch geschlossen, damit der Import in Streamer.bot nicht hängt.";
+                txtUpdResult.Text = "✅ Gespeichert: " + FormatChatSafePath(dl.FilePath, false) + " (in Zwischenablage!)";
+                MessageBox.Show(win, msg, "Update heruntergeladen", MessageBoxButton.OK, MessageBoxImage.Information);
+                win.Close();
+            }
         };
         btnRollback.Click += delegate
         {
+            rbChanStable.IsChecked = true;
+            working.UpdateChannel = "stable";
             UpdateDownloadResult dl = PerformUpdateDownload(true, false, "stable", true);
-            txtUpdResult.Text = !dl.Success
-                ? ("❌ Rollback fehlgeschlagen: " + dl.ErrorMessage)
-                : ("⏪ Stable v" + dl.DisplayVersion + " geladen: " + FormatChatSafePath(dl.FilePath, false));
+            styleUpdateBanner(dl.Success ? "ok" : "outdated");
+            if (!dl.Success)
+            {
+                txtUpdResult.Text = "❌ Rollback fehlgeschlagen: " + dl.ErrorMessage;
+                MessageBox.Show(win, "Rollback fehlgeschlagen:\n" + dl.ErrorMessage, "Rollback fehlgeschlagen", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else
+            {
+                if (!dl.CopiedToClipboard && !string.IsNullOrEmpty(dl.FilePath) && File.Exists(dl.FilePath))
+                {
+                    try { Clipboard.SetText(File.ReadAllText(dl.FilePath, Encoding.UTF8)); } catch { }
+                }
+                if (saveGuiSettingsSilent != null) saveGuiSettingsSilent();
+                string version = "v" + dl.DisplayVersion;
+                string msg = "Rollback auf " + version + " gespeichert (" + FormatChatSafePath(dl.FilePath, false) + ") & in Zwischenablage kopiert!\n\nIn Streamer.bot: Import → Strg+V → Overwrite Existing → Import.\n\nAlle Einstellungen wurden gespeichert und dieses Fenster wird jetzt automatisch geschlossen, damit der Import in Streamer.bot nicht hängt.";
+                txtUpdResult.Text = "⏪ Stable " + version + " geladen: " + FormatChatSafePath(dl.FilePath, false);
+                MessageBox.Show(win, msg, "Stable Rollback bereit", MessageBoxButton.OK, MessageBoxImage.Information);
+                win.Close();
+            }
         };
         btnOpenUpdDir.Click += delegate
         {
@@ -4075,6 +4110,17 @@ public class CPHInline
             if (MessageBox.Show(win, "Alle Einstellungen auf Standardwerte zurücksetzen?", "Standardwerte", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             working = RewardMenuSettings.CreateDefaults();
             bindToUi(working);
+        };
+        saveGuiSettingsSilent = delegate
+        {
+            syncWorkingHeaderFields();
+            working.Language = cmbLang.SelectedItem != null ? cmbLang.SelectedItem.ToString() : "de";
+            working.UpdateChannel = rbChanDev.IsChecked == true ? "dev" : "stable";
+            working.CheckForUpdates = chkAutoUpd.IsChecked == true;
+            working.UpdateNotifyChat = chkNotifyChat.IsChecked == true;
+            working.DebugMode = chkDebug.IsChecked == true;
+            working.Normalize();
+            SaveSettingsWithBackup(working, true);
         };
         btnSave.Click += delegate
         {
