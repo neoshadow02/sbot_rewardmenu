@@ -87,7 +87,14 @@ public class CPHInline
     private static RewardMenuSettings CachedSettings = null;
     private static DateTime CachedSettingsWriteUtc = DateTime.MinValue;
 
+    private const int MaxTwitchRewardTitleLength = 45;
+    private const int InvisiblePrefixBits = 6; // 2^6 = 64 slots (Twitch max = 50 custom rewards)
+    private const char InvisibleZeroChar = '\u200B'; // Zero-Width Space (bit 0)
+    private const char InvisibleOneChar = '\u200C';  // Zero-Width Non-Joiner (bit 1)
+
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly Regex VisibleOrderPrefixRegex = new Regex(@"^\d{2,3}_\s*", RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex InvisibleOrderPrefixRegex = new Regex(@"^[\u200B\u200C]+", RegexOptions.Compiled, RegexTimeout);
     private static readonly Regex StrictTagNameRegex = new Regex(@"^[vV]?\d+\.\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?$", RegexOptions.Compiled, RegexTimeout);
     private static readonly Regex StrictCleanVersionRegex = new Regex(@"^\d+\.\d+(?:\.\d+){0,2}$", RegexOptions.Compiled, RegexTimeout);
     private static readonly Regex StrictShaRegex = new Regex(@"^[0-9a-fA-F]{7,40}$", RegexOptions.Compiled, RegexTimeout);
@@ -138,6 +145,7 @@ public class CPHInline
         public bool AutoRefundNavigation { get; set; } = false;
         public int AutoReturnTimeoutSec { get; set; } = 0;
         public int EnableDelayMs { get; set; } = 150;
+        public string RenamePrefixMode { get; set; } = "numeric"; // "numeric" (01_) or "invisible" (Zero-Width binary)
         public List<string> MainRewardOrder { get; set; } = new List<string>();
 
         public List<RewardSubmenuConfig> Submenus { get; set; } = new List<RewardSubmenuConfig>();
@@ -197,6 +205,7 @@ public class CPHInline
             if (AutoReturnTimeoutSec > 3600) AutoReturnTimeoutSec = 3600;
             if (EnableDelayMs < 0) EnableDelayMs = 0;
             if (EnableDelayMs > 2000) EnableDelayMs = 2000;
+            RenamePrefixMode = string.Equals((RenamePrefixMode ?? "").Trim(), "invisible", StringComparison.OrdinalIgnoreCase) ? "invisible" : "numeric";
             if (MainRewardOrder == null) MainRewardOrder = new List<string>();
             UpdateChannel = string.Equals((UpdateChannel ?? "").Trim(), "stable", StringComparison.OrdinalIgnoreCase) ? "stable" : "dev";
             Language = string.IsNullOrWhiteSpace(Language) ? "de" : Language.Trim().ToLowerInvariant();
@@ -240,6 +249,17 @@ public class CPHInline
         public List<RewardSnapshot> ToEnable { get; set; } = new List<RewardSnapshot>();
         public List<RewardSnapshot> ToDisable { get; set; } = new List<RewardSnapshot>();
         public List<string> Warnings { get; set; } = new List<string>();
+    }
+
+    private class RewardRenamePlanItem
+    {
+        public string RewardId { get; set; } = "";
+        public string OldTitle { get; set; } = "";
+        public string NewTitle { get; set; } = "";
+        public int Cost { get; set; }
+        public bool IsOurs { get; set; }
+        public bool WasTruncated { get; set; }
+        public string SkippedReason { get; set; } = "";
     }
 
     // =========================================================================
@@ -310,7 +330,7 @@ public class CPHInline
 
             // 1. Check Back Button
             if (!string.IsNullOrEmpty(s.BackButtonTitle) &&
-                string.Equals(rewardTitle, s.BackButtonTitle, StringComparison.OrdinalIgnoreCase))
+                RewardTitlesMatch(rewardTitle, s.BackButtonTitle))
             {
                 string currentMenuId = GetGlobalStringRaw(VarActiveMenuId);
                 RewardSubmenuConfig currentSub = FindSubmenuById(s, currentMenuId);
@@ -332,7 +352,7 @@ public class CPHInline
             {
                 RewardSubmenuConfig sub = s.Submenus[i];
                 if (sub != null && !string.IsNullOrEmpty(sub.EntryRewardTitle) &&
-                    string.Equals(rewardTitle, sub.EntryRewardTitle, StringComparison.OrdinalIgnoreCase))
+                    RewardTitlesMatch(rewardTitle, sub.EntryRewardTitle))
                 {
                     ApplyMenuTransition(s, sub.Id, dryRun: false, out MenuEvaluationResult eval);
                     TryRefundCurrentRedemptionIfConfigured(s);
@@ -475,12 +495,112 @@ public class CPHInline
         return false;
     }
 
+    private static string StripOrderPrefix(string title)
+    {
+        if (string.IsNullOrEmpty(title)) return "";
+        string cur = title.Trim();
+        for (int pass = 0; pass < 4; pass++)
+        {
+            string before = cur;
+            cur = InvisibleOrderPrefixRegex.Replace(cur, "").TrimStart();
+            cur = VisibleOrderPrefixRegex.Replace(cur, "").TrimStart();
+            if (string.Equals(cur, before, StringComparison.Ordinal))
+                break;
+        }
+        return string.IsNullOrEmpty(cur) ? title.Trim() : cur;
+    }
+
+    private static bool HasOrderPrefix(string title)
+    {
+        if (string.IsNullOrEmpty(title)) return false;
+        string trimmed = title.Trim();
+        return InvisibleOrderPrefixRegex.IsMatch(trimmed) || VisibleOrderPrefixRegex.IsMatch(trimmed);
+    }
+
+    private static bool RewardTitlesMatch(string a, string b)
+    {
+        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+        if (string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+        return string.Equals(StripOrderPrefix(a), StripOrderPrefix(b), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ContainsTitleMatch(List<string> list, string title)
+    {
+        if (list == null || string.IsNullOrEmpty(title)) return false;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (RewardTitlesMatch(list[i], title))
+                return true;
+        }
+        return false;
+    }
+
+    private static string BuildOrderPrefix(int oneBasedIndex, string prefixMode)
+    {
+        int clamped = Math.Max(1, oneBasedIndex);
+        if (string.Equals(prefixMode, "invisible", StringComparison.OrdinalIgnoreCase))
+        {
+            int maxSlot = (1 << InvisiblePrefixBits) - 1; // 63
+            int val = Math.Min(maxSlot, clamped);
+            char[] bits = new char[InvisiblePrefixBits];
+            for (int b = 0; b < InvisiblePrefixBits; b++)
+            {
+                int shift = InvisiblePrefixBits - 1 - b;
+                bits[b] = ((val >> shift) & 1) == 1 ? InvisibleOneChar : InvisibleZeroChar;
+            }
+            return new string(bits);
+        }
+        return clamped.ToString("D2", CultureInfo.InvariantCulture) + "_";
+    }
+
+    private static string TruncateSafeUnicode(string text, int maxLen)
+    {
+        if (string.IsNullOrEmpty(text) || maxLen <= 0) return "";
+        if (text.Length <= maxLen) return text;
+        int len = maxLen;
+        if (len > 0 && char.IsHighSurrogate(text[len - 1]))
+            len--;
+        return text.Substring(0, Math.Max(0, len));
+    }
+
+    private static string FormatOrderedTitle(int oneBasedIndex, string currentTitle, string prefixMode, out bool wasTruncated)
+    {
+        wasTruncated = false;
+        string baseTitle = StripOrderPrefix(currentTitle);
+        string prefix = BuildOrderPrefix(oneBasedIndex, prefixMode);
+        int maxBaseLen = MaxTwitchRewardTitleLength - prefix.Length;
+        if (maxBaseLen < 1) maxBaseLen = 1;
+        if (baseTitle.Length > maxBaseLen)
+        {
+            baseTitle = TruncateSafeUnicode(baseTitle, maxBaseLen).TrimEnd();
+            wasTruncated = true;
+        }
+        return prefix + baseTitle;
+    }
+
+    private static string FormatTitleForLog(string title)
+    {
+        if (string.IsNullOrEmpty(title)) return "";
+        Match m = InvisibleOrderPrefixRegex.Match(title);
+        if (m.Success && m.Length > 0)
+        {
+            int decoded = 0;
+            for (int i = 0; i < m.Length; i++)
+            {
+                decoded = (decoded << 1) | (title[i] == InvisibleOneChar ? 1 : 0);
+            }
+            return "[ZW#" + decoded.ToString("D2", CultureInfo.InvariantCulture) + "]" + title.Substring(m.Length);
+        }
+        return title;
+    }
+
     private bool MatchesAnyGroupOrTitle(RewardSnapshot r, List<string> groups, List<string> titles)
     {
         if (r == null) return false;
         if (!string.IsNullOrEmpty(r.Group) && ContainsIgnoreCase(groups, r.Group))
             return true;
-        if (!string.IsNullOrEmpty(r.Title) && ContainsIgnoreCase(titles, r.Title))
+        if (!string.IsNullOrEmpty(r.Title) && ContainsTitleMatch(titles, r.Title))
             return true;
         return false;
     }
@@ -618,7 +738,7 @@ public class CPHInline
             {
                 for (int oi = 0; oi < order.Count; oi++)
                 {
-                    if (string.Equals(order[oi], r.Title, StringComparison.OrdinalIgnoreCase))
+                    if (RewardTitlesMatch(order[oi], r.Title))
                     {
                         rank = oi;
                         break;
@@ -684,7 +804,7 @@ public class CPHInline
                 bool hasDisabled = false;
                 for (int i = 0; i < grp.Count; i++)
                 {
-                    if (ContainsIgnoreCase(configuredOrder, grp[i].Title)) hasOrderedItem = true;
+                    if (ContainsTitleMatch(configuredOrder, grp[i].Title)) hasOrderedItem = true;
                     if (grp[i].Enabled) hasEnabled = true;
                     else hasDisabled = true;
                 }
@@ -756,6 +876,146 @@ public class CPHInline
                 return true;
         }
         return false;
+    }
+
+    private List<RewardRenamePlanItem> BuildMenuRenamePlan(RewardMenuSettings s, string targetMenuId, List<RewardSnapshot> allRewards, bool stripOnly, out MenuEvaluationResult eval)
+    {
+        eval = EvaluateMenuState(s, targetMenuId, allRewards ?? new List<RewardSnapshot>());
+        var plan = new List<RewardRenamePlanItem>();
+        if (eval == null || eval.VisibleRewards == null || eval.VisibleRewards.Count == 0)
+            return plan;
+
+        string mode = s != null ? s.RenamePrefixMode : "numeric";
+        var visibleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < eval.VisibleRewards.Count; i++)
+        {
+            if (eval.VisibleRewards[i] != null && !string.IsNullOrEmpty(eval.VisibleRewards[i].Id))
+                visibleIds.Add(eval.VisibleRewards[i].Id);
+        }
+
+        // Titles owned by rewards NOT part of this rename batch (cannot be freed during batch)
+        var lockedTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (allRewards != null)
+        {
+            for (int i = 0; i < allRewards.Count; i++)
+            {
+                RewardSnapshot r = allRewards[i];
+                if (r == null || string.IsNullOrEmpty(r.Title)) continue;
+                if (!visibleIds.Contains(r.Id ?? ""))
+                    lockedTitles.Add(r.Title);
+            }
+        }
+
+        var reservedTargetTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < eval.VisibleRewards.Count; i++)
+        {
+            RewardSnapshot r = eval.VisibleRewards[i];
+            if (r == null) continue;
+
+            bool truncated = false;
+            string oldTitle = r.Title ?? "";
+            string newTitle = stripOnly
+                ? StripOrderPrefix(oldTitle)
+                : FormatOrderedTitle(i + 1, oldTitle, mode, out truncated);
+
+            var item = new RewardRenamePlanItem
+            {
+                RewardId = r.Id ?? "",
+                OldTitle = oldTitle,
+                NewTitle = newTitle,
+                Cost = r.Cost,
+                IsOurs = r.IsOurs,
+                WasTruncated = truncated
+            };
+
+            if (string.IsNullOrEmpty(item.RewardId))
+            {
+                item.SkippedReason = "Keine Reward-ID vorhanden";
+            }
+            else if (!r.IsOurs)
+            {
+                item.SkippedReason = "Externer Reward (IsOurs=false) — Twitch erlaubt Umbenennen nur für Streamer.bot-Rewards";
+                if (!string.IsNullOrEmpty(oldTitle))
+                    reservedTargetTitles.Add(oldTitle);
+            }
+            else if (string.Equals(oldTitle, newTitle, StringComparison.Ordinal))
+            {
+                item.SkippedReason = "Unverändert";
+                if (!string.IsNullOrEmpty(newTitle))
+                    reservedTargetTitles.Add(newTitle);
+            }
+            else if (string.IsNullOrWhiteSpace(newTitle))
+            {
+                item.SkippedReason = "Ziel-Titel wäre leer";
+            }
+            else if (lockedTitles.Contains(newTitle) || reservedTargetTitles.Contains(newTitle))
+            {
+                item.SkippedReason = "Titel-Kollision mit anderem Reward";
+                if (!string.IsNullOrEmpty(oldTitle))
+                    reservedTargetTitles.Add(oldTitle);
+            }
+            else
+            {
+                reservedTargetTitles.Add(newTitle);
+            }
+
+            plan.Add(item);
+        }
+
+        return plan;
+    }
+
+    private void ExecuteRewardRenamePlan(List<RewardRenamePlanItem> plan, int delayMs, out int renamedCount, out int skippedCount, out int errorCount, out List<string> logLines)
+    {
+        renamedCount = 0;
+        skippedCount = 0;
+        errorCount = 0;
+        logLines = new List<string>();
+        if (plan == null || plan.Count == 0) return;
+
+        int safeDelay = Math.Max(100, Math.Min(2000, delayMs));
+        var activeItems = new List<RewardRenamePlanItem>();
+        for (int i = 0; i < plan.Count; i++)
+        {
+            RewardRenamePlanItem item = plan[i];
+            if (item == null) continue;
+            if (!string.IsNullOrEmpty(item.SkippedReason))
+            {
+                skippedCount++;
+                if (!string.Equals(item.SkippedReason, "Unverändert", StringComparison.Ordinal))
+                    logLines.Add("  ⚠️ Übersprungen: " + FormatTitleForLog(item.OldTitle) + " — " + item.SkippedReason);
+            }
+            else
+            {
+                activeItems.Add(item);
+            }
+        }
+
+        lock (StateLock)
+        {
+            for (int i = 0; i < activeItems.Count; i++)
+            {
+                RewardRenamePlanItem item = activeItems[i];
+                try
+                {
+                    CPH.UpdateRewardTitle(item.RewardId, item.NewTitle);
+                    renamedCount++;
+                    string truncNote = item.WasTruncated ? " [auf 45 Zeichen gekürzt]" : "";
+                    logLines.Add("  ✅ " + FormatTitleForLog(item.OldTitle) + " → " + FormatTitleForLog(item.NewTitle) + truncNote + " (ID unverändert)");
+                    CPH.LogInfo($"{LogTag} Renamed reward ({item.RewardId}): '{SanitizeLogText(FormatTitleForLog(item.OldTitle))}' -> '{SanitizeLogText(FormatTitleForLog(item.NewTitle))}'");
+                }
+                catch (Exception ex)
+                {
+                    errorCount++;
+                    string errMsg = SanitizeLogText(ex.Message);
+                    logLines.Add("  ❌ Fehler bei " + FormatTitleForLog(item.OldTitle) + ": " + errMsg);
+                    CPH.LogError($"{LogTag} UpdateRewardTitle failed for '{SanitizeLogText(FormatTitleForLog(item.OldTitle))}' ({item.RewardId}): {errMsg}");
+                }
+
+                if (safeDelay > 0 && i < activeItems.Count - 1)
+                    Thread.Sleep(safeDelay);
+            }
+        }
     }
 
     private void TryRefundCurrentRedemptionIfConfigured(RewardMenuSettings s)
@@ -2624,12 +2884,22 @@ public class CPHInline
 
           <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
             <DockPanel LastChildFill=""True"">
-              <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,8"">
+              <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,6"">
                 <TextBlock Text=""🎮 TWITCH-KANALPUNKTE VORSCHAU (KLICKBAR &amp; SORTIERBAR!)"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
                 <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
                   <TextBlock x:Name=""TxtSimCount"" Text=""0 Rewards geladen"" Style=""{StaticResource HintStyle}"" VerticalAlignment=""Center"" Margin=""0,0,10,0""/>
                   <Button x:Name=""BtnSimApplyOrder"" Content=""⚡ Reihenfolge auf Twitch"" Style=""{StaticResource GreenButton}"" Padding=""8,3"" Margin=""0,0,6,0"" ToolTip=""Deaktiviert und aktiviert Rewards gleicher Kosten in exakt dieser Reihenfolge live auf Twitch""/>
                   <Button x:Name=""BtnSimResetOrder"" Content=""↺ Sortierung"" Style=""{StaticResource DarkButton}"" Padding=""8,3""/>
+                </StackPanel>
+              </DockPanel>
+              <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,8"">
+                <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
+                  <TextBlock Text=""🏷️ Sortier-Präfix:"" Foreground=""#9A9AB0"" FontSize=""11.5"" VerticalAlignment=""Center"" Margin=""0,0,8,0""/>
+                  <ComboBox x:Name=""CmbSimPrefixMode"" Width=""195"" Style=""{StaticResource DarkComboBox}"" Margin=""0,0,8,0"" ToolTip=""Wähle zwischen sichtbarer Nummerierung (01_Reward) oder unsichtbarem Zero-Width-Präfix""/>
+                </StackPanel>
+                <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
+                  <Button x:Name=""BtnSimRenameOrder"" Content=""🏷️ Umbenennen (ID bleibt)"" Style=""{StaticResource PrimaryButton}"" Padding=""9,3"" Margin=""0,0,6,0"" ToolTip=""Benennt alle eigenen Rewards dieses Menüs per Twitch-API in exakter GUI-Reihenfolge um — die Reward-ID bleibt zu 100 % unverändert""/>
+                  <Button x:Name=""BtnSimStripPrefixes"" Content=""🧹 Präfixe entfernen"" Style=""{StaticResource DarkButton}"" Padding=""8,3"" ToolTip=""Entfernt sichtbare (01_) und unsichtbare Sortier-Präfixe aller eigenen Rewards dieses Menüs (ID bleibt unverändert)""/>
                 </StackPanel>
               </DockPanel>
               <Border DockPanel.Dock=""Top"" Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
@@ -3158,11 +3428,18 @@ public class CPHInline
         var btnSimReset = (Button)win.FindName("BtnSimReset");
         var btnSimApplyOrder = (Button)win.FindName("BtnSimApplyOrder");
         var btnSimResetOrder = (Button)win.FindName("BtnSimResetOrder");
+        var cmbSimPrefixMode = (ComboBox)win.FindName("CmbSimPrefixMode");
+        var btnSimRenameOrder = (Button)win.FindName("BtnSimRenameOrder");
+        var btnSimStripPrefixes = (Button)win.FindName("BtnSimStripPrefixes");
         var txtSimBreadcrumb = (TextBlock)win.FindName("TxtSimBreadcrumb");
         var txtSimCount = (TextBlock)win.FindName("TxtSimCount");
         var pnlSimTiles = (WrapPanel)win.FindName("PnlSimTiles");
         var btnSimShowAll = (Button)win.FindName("BtnSimShowAll");
         var txtSimLog = (TextBlock)win.FindName("TxtSimLog");
+
+        cmbSimPrefixMode.Items.Add("01_ Sichtbar (Standard)");
+        cmbSimPrefixMode.Items.Add("Unsichtbar (Zero-Width)");
+        cmbSimPrefixMode.SelectedIndex = 0;
 
         // Tab 3 controls
         var cmbLang = (ComboBox)win.FindName("CmbLang");
@@ -3245,6 +3522,7 @@ public class CPHInline
         var pnlChangelogList = (StackPanel)win.FindName("PnlChangelogList");
 
         bool isWindowClosed = false;
+        bool isBindingUi = false;
         win.Closed += delegate { isWindowClosed = true; };
 
         // Tab 1 Submenu list management
@@ -3406,6 +3684,7 @@ public class CPHInline
             int delayParsed;
             if (int.TryParse((txtEnableDelayMs.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out delayParsed))
                 working.EnableDelayMs = Math.Max(0, Math.Min(2000, delayParsed));
+            working.RenamePrefixMode = cmbSimPrefixMode.SelectedIndex == 1 ? "invisible" : "numeric";
         };
 
         // Tab 2: INTERACTIVE SIMULATOR (WITH PER-MENU REWARD SORTING)
@@ -3427,7 +3706,7 @@ public class CPHInline
             }
             var newOrder = new List<string>(currentVisible.Count);
             for (int i = 0; i < currentVisible.Count; i++)
-                newOrder.Add(currentVisible[i].Title ?? "");
+                newOrder.Add(StripOrderPrefix(currentVisible[i].Title ?? ""));
             string moved = newOrder[fromIdx];
             newOrder.RemoveAt(fromIdx);
             newOrder.Insert(toIdx, moved);
@@ -3468,13 +3747,13 @@ public class CPHInline
             {
                 RewardSnapshot r = eval.VisibleRewards[i];
                 bool isBack = !string.IsNullOrEmpty(working.BackButtonTitle) &&
-                    string.Equals(r.Title, working.BackButtonTitle, StringComparison.OrdinalIgnoreCase);
+                    RewardTitlesMatch(r.Title, working.BackButtonTitle);
 
                 RewardSubmenuConfig opensSub = null;
                 for (int sIdx = 0; sIdx < working.Submenus.Count; sIdx++)
                 {
                     if (working.Submenus[sIdx] != null && !string.IsNullOrEmpty(working.Submenus[sIdx].EntryRewardTitle) &&
-                        string.Equals(r.Title, working.Submenus[sIdx].EntryRewardTitle, StringComparison.OrdinalIgnoreCase))
+                        RewardTitlesMatch(r.Title, working.Submenus[sIdx].EntryRewardTitle))
                     {
                         opensSub = working.Submenus[sIdx];
                         break;
@@ -3550,7 +3829,10 @@ public class CPHInline
                 });
                 tileContent.Children.Add(new TextBlock
                 {
-                    Text = (string.IsNullOrEmpty(r.Group) ? "(ohne Gruppe)" : r.Group) + "  •  " + r.Cost + " Pkt." + (r.IsOurs ? "" : "  ⚠️ extern"),
+                    Text = (string.IsNullOrEmpty(r.Group) ? "(ohne Gruppe)" : r.Group)
+                        + "  •  " + r.Cost + " Pkt."
+                        + (InvisibleOrderPrefixRegex.IsMatch(r.Title ?? "") ? "  •  [ZW]" : "")
+                        + (r.IsOurs ? "" : "  ⚠️ extern"),
                     Foreground = brush(165, 165, 190),
                     FontSize = 11,
                     Margin = new Thickness(0, 3, 0, 0)
@@ -3625,6 +3907,33 @@ public class CPHInline
                 logSb.AppendLine("⚠️ HINWEISE:");
                 for (int i = 0; i < eval.Warnings.Count; i++)
                     logSb.AppendLine("  ! " + eval.Warnings[i]);
+                logSb.AppendLine();
+            }
+
+            // Preview planned ID-preserving renames for the current menu
+            List<RewardRenamePlanItem> renamePreview = BuildMenuRenamePlan(working, eval.TargetMenuId, simRewards, stripOnly: false, out _);
+            var previewChanges = new List<RewardRenamePlanItem>();
+            for (int i = 0; i < renamePreview.Count; i++)
+            {
+                if (string.IsNullOrEmpty(renamePreview[i].SkippedReason))
+                    previewChanges.Add(renamePreview[i]);
+            }
+            string modeLabel = string.Equals(working.RenamePrefixMode, "invisible", StringComparison.OrdinalIgnoreCase)
+                ? "Unsichtbar (Zero-Width)"
+                : "Sichtbar (01_)";
+            logSb.AppendLine("🏷️ UMBENENNUNGS-VORSCHAU [" + modeLabel + "] (ID bleibt unverändert):");
+            if (previewChanges.Count == 0)
+            {
+                logSb.AppendLine("  ✓ Alle eigenen Rewards entsprechen bereits diesem Präfix-Modus.");
+            }
+            else
+            {
+                for (int i = 0; i < previewChanges.Count; i++)
+                {
+                    RewardRenamePlanItem it = previewChanges[i];
+                    string truncNote = it.WasTruncated ? " [45-Zeichen-Limit]" : "";
+                    logSb.AppendLine("  • " + FormatTitleForLog(it.OldTitle) + " → " + FormatTitleForLog(it.NewTitle) + truncNote);
+                }
             }
             txtSimLog.Text = logSb.ToString().TrimEnd();
         };
@@ -3684,6 +3993,96 @@ public class CPHInline
             if (!simLoadedOnce) reloadLiveRewardsForSim();
             else renderSimulator(simCurrentMenuId);
         };
+        Action<bool> runRewardRenameBatch = delegate(bool stripOnly)
+        {
+            if (simBusy) return;
+            syncWorkingHeaderFields();
+            if (simRewards.Count == 0)
+            {
+                simRewards = LoadLiveStreamerBotRewards(out string _);
+                simLoadedOnce = true;
+            }
+
+            List<RewardRenamePlanItem> plan = BuildMenuRenamePlan(working, simCurrentMenuId, simRewards, stripOnly, out MenuEvaluationResult eval);
+            var pending = new List<RewardRenamePlanItem>();
+            for (int i = 0; i < plan.Count; i++)
+            {
+                if (string.IsNullOrEmpty(plan[i].SkippedReason))
+                    pending.Add(plan[i]);
+            }
+
+            if (pending.Count == 0)
+            {
+                txtStatus.Text = stripOnly
+                    ? "Keine Sortier-Präfixe bei eigenen Rewards dieses Menüs gefunden."
+                    : "Alle eigenen Rewards dieses Menüs haben bereits den passenden sortierten Titel.";
+                return;
+            }
+
+            var confirmSb = new StringBuilder();
+            confirmSb.AppendLine(stripOnly
+                ? ("Sollen die Sortier-Präfixe von " + pending.Count + " Reward(s) im Menü '" + eval.TargetMenuName + "' entfernt werden?")
+                : ("Sollen " + pending.Count + " Reward(s) im Menü '" + eval.TargetMenuName + "' in exakter GUI-Reihenfolge umbenannt werden?"));
+            confirmSb.AppendLine("Hinweis: Die Twitch Reward-IDs bleiben dabei zu 100 % unverändert!");
+            confirmSb.AppendLine();
+            int showMax = Math.Min(12, pending.Count);
+            for (int i = 0; i < showMax; i++)
+                confirmSb.AppendLine("• " + FormatTitleForLog(pending[i].OldTitle) + "  →  " + FormatTitleForLog(pending[i].NewTitle));
+            if (pending.Count > showMax)
+                confirmSb.AppendLine("... und " + (pending.Count - showMax) + " weitere.");
+
+            string dlgTitle = stripOnly ? "Präfixe entfernen" : "Rewards umbenennen (ID bleibt erhalten)";
+            if (MessageBox.Show(win, confirmSb.ToString(), dlgTitle, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+
+            simBusy = true;
+            int delaySnap = working.EnableDelayMs;
+            string menuIdSnap = simCurrentMenuId;
+            string menuNameSnap = eval.TargetMenuName;
+            txtStatus.Text = stripOnly
+                ? ("🧹 Entferne Präfixe bei " + pending.Count + " Reward(s) auf Twitch...")
+                : ("🏷️ Benenne " + pending.Count + " Reward(s) auf Twitch um (ID bleibt unverändert)...");
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                ExecuteRewardRenamePlan(plan, delaySnap, out int renamed, out int skipped, out int errors, out List<string> renameLog);
+                List<RewardSnapshot> refreshed = LoadLiveStreamerBotRewards(out string _);
+                win.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    simBusy = false;
+                    if (isWindowClosed) return;
+                    simRewards = refreshed;
+                    MenuEvaluationResult updatedEval = EvaluateMenuState(working, menuIdSnap, simRewards);
+                    drawSimulatorResult(updatedEval, false);
+                    populateRewardDropdowns();
+
+                    var resultSb = new StringBuilder();
+                    resultSb.AppendLine(stripOnly
+                        ? "🧹 PRÄFIXE ENTFERNT (IDs unverändert)"
+                        : "🏷️ REWARDS UMBENANNT (IDs unverändert)");
+                    resultSb.AppendLine("Menü: " + menuNameSnap);
+                    resultSb.AppendLine("Umbenannt: " + renamed + " | Übersprungen: " + skipped + " | Fehler: " + errors);
+                    resultSb.AppendLine();
+                    for (int i = 0; i < renameLog.Count; i++)
+                        resultSb.AppendLine(renameLog[i]);
+                    txtSimLog.Text = resultSb.ToString().TrimEnd();
+                    txtStatus.Text = (stripOnly ? "🧹 " : "🏷️ ") + renamed + " Reward(s) erfolgreich umbenannt" + (errors > 0 ? (" (" + errors + " Fehler)") : "") + " — Reward-IDs unverändert.";
+                }));
+            });
+        };
+
+        cmbSimPrefixMode.SelectionChanged += delegate
+        {
+            if (isBindingUi) return;
+            syncWorkingHeaderFields();
+            if (simLoadedOnce)
+            {
+                MenuEvaluationResult preview = EvaluateMenuState(working, simCurrentMenuId, simRewards);
+                drawSimulatorResult(preview, false);
+            }
+        };
+        btnSimRenameOrder.Click += delegate { runRewardRenameBatch(false); };
+        btnSimStripPrefixes.Click += delegate { runRewardRenameBatch(true); };
         btnSimLoad.Click += delegate { reloadLiveRewardsForSim(); };
         btnSimReset.Click += delegate { renderSimulator(""); };
         btnSimApplyOrder.Click += delegate { runLiveSimulatorApply(simCurrentMenuId, true); };
@@ -3768,7 +4167,6 @@ public class CPHInline
         btnResetTexts.Click += delegate { working.CustomMessages.Clear(); loadSelectedMsg(); };
 
         // Tab 4 Update events
-        bool isBindingUi = false;
         int updateCheckSeq = 0;
 
         Action updateRadioBorders = delegate
@@ -4147,6 +4545,7 @@ public class CPHInline
                 chkNotifySwitch.IsChecked = s.NotifyChatOnSwitch;
                 chkAutoRefund.IsChecked = s.AutoRefundNavigation;
                 txtEnableDelayMs.Text = s.EnableDelayMs.ToString(CultureInfo.InvariantCulture);
+                cmbSimPrefixMode.SelectedIndex = string.Equals(s.RenamePrefixMode, "invisible", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
                 refreshSubmenuList();
                 loadSelectedSubmenu();
 
