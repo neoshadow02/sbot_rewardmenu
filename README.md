@@ -203,6 +203,9 @@ In Tab **3. Sprache & Texte** der Settings-GUI stellst du die Sprache zentral ei
 | `!rmGetUpdate force full` | **Nur Broadcaster** *(oder Editor-Test)* | Lädt gezielt das komplette `import.sb` herunter |
 | `!rmGetUpdate stable` *(oder `rollback`)* | **Nur Broadcaster** *(oder Editor-Test)* | **Rollback / Wechsel auf Stable:** Lädt das neueste Stable-Release auch von `-dev`-Builds *(analog `!rmGetUpdate dev` für den Dev-Kanal)* |
 
+### 🔐 Integritätsprüfung (SHA256SUMS)
+- Jeder Download von [import.sb](import.sb) oder [update.sb](update.sb) wird vom C#-Updater automatisch gegen die zugehörige [SHA256SUMS](SHA256SUMS) vom selben Release-Tag bzw. Commit-SHA geprüft. Bei einer Hash-Abweichung oder fehlender Prüfsumme wird der Download aus Sicherheitsgründen abgebrochen.
+
 ### 🔐 Privates GitHub-Repository: Token erforderlich!
 - Ohne Token liefert GitHub bei privaten Repositories **HTTP 404** (Hinweis erscheint automatisch im Streamer.bot-Log und im Update-Tab).
 - Erstelle unter **GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens** einen Token nur für `neoshadow02/sbot_rewardmenu` mit **`Contents: Read-only`**.
