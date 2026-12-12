@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "repo": "sbot_rewardmenu",
+  "owner": "neoshadow02",
+  "name": "Reward Menu Controller",
+  "icon": "🎛️",
+  "category": "Twitch Rewards",
+  "description": "Verschachtelbare Kanalpunkte-Submenüs, Live-Simulator und ID-erhaltendes Umbenennen (01_ / Zero-Width) für exakte Twitch-Sortierung.",
+  "author": "neoshadow02",
+  "license": "MIT",
+  "version": "1.0.0-dev",
+  "visibility": "public",
+  "minStreamerBotVersion": "1.0.7",
+  "requires": {
+    "plugins": [],
+    "obs": false,
+    "ttsEngine": false,
+    "os": "windows"
+  },
+  "channels": {
+    "stable": "main",
+    "dev": "dev"
+  },
+  "packages": {
+    "import": "import.sb",
+    "update": "update.sb",
+    "sums": "SHA256SUMS"
+  },
+  "openGuiAction": "[Reward Menu] - Settings GUI - Open GUI",
+  "vars": {
+    "scriptVersion": "REWARDMENU_script_version",
+    "updateChannel": "REWARDMENU_update_channel",
+    "installedDevSha": "REWARDMENU_installed_dev_sha",
+    "language": "REWARDMENU_language"
+  },
+  "hasOverlay": false,
+  "tags": [
+    "twitch",
+    "rewards",
+    "menu",
+    "sorting"
+  ]
+}
