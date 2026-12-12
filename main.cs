@@ -1519,6 +1519,19 @@ public class CPHInline
         scopeType = Type.GetType("System.Security.Cryptography.DataProtectionScope, System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a", false)
             ?? Type.GetType("System.Security.Cryptography.DataProtectionScope, System.Security.Cryptography.ProtectedData", false)
             ?? Type.GetType("System.Security.Cryptography.DataProtectionScope, System.Security", false);
+        if (pdType == null || scopeType == null)
+        {
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.Load("System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a");
+                if (asm != null)
+                {
+                    pdType = asm.GetType("System.Security.Cryptography.ProtectedData", false);
+                    scopeType = asm.GetType("System.Security.Cryptography.DataProtectionScope", false);
+                }
+            }
+            catch { }
+        }
         return pdType != null && scopeType != null;
     }
 
@@ -1621,7 +1634,11 @@ public class CPHInline
                 if (File.Exists(path)) File.Delete(path);
                 return true;
             }
-            string toWrite = TryProtectSecretDpapi(cleaned, out string dpapiText) ? dpapiText : cleaned;
+            if (!TryProtectSecretDpapi(cleaned, out string toWrite) || string.IsNullOrEmpty(toWrite) || !toWrite.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
+            {
+                CPH.LogWarn($"{LogTag} DPAPI nicht verfügbar - Secret wurde NICHT gespeichert (kein Klartext-Fallback).");
+                return false;
+            }
             string tmpPath = path + ".tmp";
             File.WriteAllText(tmpPath, toWrite, new UTF8Encoding(false));
             if (File.Exists(path))
