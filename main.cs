@@ -97,7 +97,7 @@ public class CPHInline
     private static readonly Regex InvisibleOrderPrefixRegex = new Regex(@"^[\u200B\u200C]+", RegexOptions.Compiled, RegexTimeout);
     private static readonly Regex StrictTagNameRegex = new Regex(@"^[vV]?\d+\.\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?$", RegexOptions.Compiled, RegexTimeout);
     private static readonly Regex StrictCleanVersionRegex = new Regex(@"^\d+\.\d+(?:\.\d+){0,2}$", RegexOptions.Compiled, RegexTimeout);
-    private static readonly Regex StrictShaRegex = new Regex(@"^[0-9a-fA-F]{7,40}$", RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex StrictShaRegex = new Regex(@"^[0-9a-fA-F]{7,64}$", RegexOptions.Compiled, RegexTimeout);
     private static readonly Regex StrictFolderRegex = new Regex(@"^(?:\d+\.\d+(?:\.\d+){0,2}|dev-[0-9a-f]{7,12})$", RegexOptions.Compiled, RegexTimeout);
 
     private static readonly string[] MessageKeys = new string[]
@@ -4249,7 +4249,22 @@ public class CPHInline
                         {
                             string rawVer = string.IsNullOrWhiteSpace(res.DisplayVersion) ? "unbekannt" : res.DisplayVersion.Trim();
                             string remoteVer = rawVer.StartsWith("v", StringComparison.OrdinalIgnoreCase) || rawVer == "unbekannt" ? rawVer : ("v" + rawVer);
-                            txtUpdBannerRemote.Text = "Remote-Version: " + remoteVer;
+                            string _uRemClean = (remoteVer ?? "").Trim();
+                            if (_uRemClean.StartsWith("vdev-", StringComparison.OrdinalIgnoreCase)) _uRemClean = _uRemClean.Substring(1);
+                            if (_uRemClean.StartsWith("dev-", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string _uRemSha = _uRemClean.Substring(4);
+                                string _uLocSha = "";
+                                try { _uLocSha = (CPH.GetGlobalVar<string>(VarInstalledDevSha, true) ?? "").Trim(); } catch { }
+                                string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
+                                txtUpdBannerVer.Text = "v" + ScriptVersion + " • Commit " + _uLocShort + " (DEV)";
+                                txtUpdBannerRemote.Text = "Remote-Version: v" + ScriptVersion + " • Commit " + _uRemSha + " (DEV)";
+                            }
+                            else
+                            {
+                                txtUpdBannerVer.Text = "v" + ScriptVersion + " (STABLE)";
+                                txtUpdBannerRemote.Text = "Remote-Version: " + (_uRemClean == "unbekannt" || _uRemClean.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? _uRemClean : ("v" + _uRemClean));
+                            }
                             if (res.UpdateAvailable)
                             {
                                 styleUpdateBanner("outdated");
