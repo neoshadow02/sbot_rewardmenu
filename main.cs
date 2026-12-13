@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -39,6 +40,9 @@ public class CPHInline
     private const string GitHubReleasesWebUrl = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName + "/releases";
     private const string GitHubReleaseUrlPrefix = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName + "/";
     private const string GitHubRawFileUrlTemplate = "https://raw.githubusercontent.com/" + GitHubRepoOwner + "/" + GitHubRepoName + "/{0}/{1}";
+    private const bool RequireSha256Verification = true; // Strict supply-chain integrity check against SHA256SUMS
+    private const string Sha256SumsFileName = "SHA256SUMS";
+    private const int MaxSha256SumsBytes = 64 * 1024;
 
     private const string LogTag = "[RewardMenu]";
     private const string PluginsRootFolderName = "plugins";
@@ -83,10 +87,17 @@ public class CPHInline
     private static RewardMenuSettings CachedSettings = null;
     private static DateTime CachedSettingsWriteUtc = DateTime.MinValue;
 
+    private const int MaxTwitchRewardTitleLength = 45;
+    private const int InvisiblePrefixBits = 6; // 2^6 = 64 slots (Twitch max = 50 custom rewards)
+    private const char InvisibleZeroChar = '\u200B'; // Zero-Width Space (bit 0)
+    private const char InvisibleOneChar = '\u200C';  // Zero-Width Non-Joiner (bit 1)
+
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly Regex VisibleOrderPrefixRegex = new Regex(@"^\d{2,3}_\s*", RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex InvisibleOrderPrefixRegex = new Regex(@"^[\u200B\u200C]+", RegexOptions.Compiled, RegexTimeout);
     private static readonly Regex StrictTagNameRegex = new Regex(@"^[vV]?\d+\.\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?$", RegexOptions.Compiled, RegexTimeout);
     private static readonly Regex StrictCleanVersionRegex = new Regex(@"^\d+\.\d+(?:\.\d+){0,2}$", RegexOptions.Compiled, RegexTimeout);
-    private static readonly Regex StrictShaRegex = new Regex(@"^[0-9a-fA-F]{7,40}$", RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex StrictShaRegex = new Regex(@"^[0-9a-fA-F]{7,64}$", RegexOptions.Compiled, RegexTimeout);
     private static readonly Regex StrictFolderRegex = new Regex(@"^(?:\d+\.\d+(?:\.\d+){0,2}|dev-[0-9a-f]{7,12})$", RegexOptions.Compiled, RegexTimeout);
 
     private static readonly string[] MessageKeys = new string[]
@@ -134,6 +145,7 @@ public class CPHInline
         public bool AutoRefundNavigation { get; set; } = false;
         public int AutoReturnTimeoutSec { get; set; } = 0;
         public int EnableDelayMs { get; set; } = 150;
+        public string RenamePrefixMode { get; set; } = "numeric"; // "numeric" (01_) or "invisible" (Zero-Width binary)
         public List<string> MainRewardOrder { get; set; } = new List<string>();
 
         public List<RewardSubmenuConfig> Submenus { get; set; } = new List<RewardSubmenuConfig>();
@@ -193,6 +205,7 @@ public class CPHInline
             if (AutoReturnTimeoutSec > 3600) AutoReturnTimeoutSec = 3600;
             if (EnableDelayMs < 0) EnableDelayMs = 0;
             if (EnableDelayMs > 2000) EnableDelayMs = 2000;
+            RenamePrefixMode = string.Equals((RenamePrefixMode ?? "").Trim(), "invisible", StringComparison.OrdinalIgnoreCase) ? "invisible" : "numeric";
             if (MainRewardOrder == null) MainRewardOrder = new List<string>();
             UpdateChannel = string.Equals((UpdateChannel ?? "").Trim(), "dev", StringComparison.OrdinalIgnoreCase) ? "dev" : "stable";
             Language = string.IsNullOrWhiteSpace(Language) ? "de" : Language.Trim().ToLowerInvariant();
@@ -236,6 +249,17 @@ public class CPHInline
         public List<RewardSnapshot> ToEnable { get; set; } = new List<RewardSnapshot>();
         public List<RewardSnapshot> ToDisable { get; set; } = new List<RewardSnapshot>();
         public List<string> Warnings { get; set; } = new List<string>();
+    }
+
+    private class RewardRenamePlanItem
+    {
+        public string RewardId { get; set; } = "";
+        public string OldTitle { get; set; } = "";
+        public string NewTitle { get; set; } = "";
+        public int Cost { get; set; }
+        public bool IsOurs { get; set; }
+        public bool WasTruncated { get; set; }
+        public string SkippedReason { get; set; } = "";
     }
 
     // =========================================================================
@@ -288,30 +312,55 @@ public class CPHInline
     }
 
     // Bind directly to Twitch -> Channel Reward Redemption trigger!
+    private bool IsDebugModeEnabled()
+    {
+        try
+        {
+            RewardMenuSettings s = GetLoadedSettings();
+            return s != null && s.DebugMode;
+        }
+        catch { return false; }
+    }
+
+    private void LogDebug(string message)
+    {
+        if (string.IsNullOrEmpty(message) || !IsDebugModeEnabled()) return;
+        try { CPH.LogInfo($"{LogTag} [DEBUG] {SanitizeLogText(message)}"); } catch { }
+    }
+
     // Automatically detects Back button or any configured Submenu EntryRewardTitle.
     public bool HandleRewardRedemption()
     {
         try
         {
             RewardMenuSettings s = GetLoadedSettings();
-            if (!s.Enabled) return true;
+            if (!s.Enabled)
+            {
+                LogDebug("HandleRewardRedemption skipped: plugin disabled.");
+                return true;
+            }
 
             string rewardTitle = GetArgString("rewardName");
             if (string.IsNullOrEmpty(rewardTitle))
                 rewardTitle = GetArgString("rewardTitle");
             if (string.IsNullOrEmpty(rewardTitle))
+            {
+                LogDebug("HandleRewardRedemption skipped: no rewardName/rewardTitle arg present.");
                 return true;
+            }
 
+            LogDebug($"HandleRewardRedemption: rewardTitle='{rewardTitle}', submenus={s.Submenus.Count}");
             string lang = GetStoredLanguageFast();
 
             // 1. Check Back Button
             if (!string.IsNullOrEmpty(s.BackButtonTitle) &&
-                string.Equals(rewardTitle, s.BackButtonTitle, StringComparison.OrdinalIgnoreCase))
+                RewardTitlesMatch(rewardTitle, s.BackButtonTitle))
             {
                 string currentMenuId = GetGlobalStringRaw(VarActiveMenuId);
                 RewardSubmenuConfig currentSub = FindSubmenuById(s, currentMenuId);
                 string parentId = currentSub != null ? (currentSub.ParentMenuId ?? "") : "";
 
+                LogDebug($"Matched BackButton '{s.BackButtonTitle}': currentMenu='{currentMenuId}' -> parent='{parentId}'");
                 ApplyMenuTransition(s, parentId, dryRun: false, out MenuEvaluationResult eval);
                 TryRefundCurrentRedemptionIfConfigured(s);
 
@@ -328,8 +377,9 @@ public class CPHInline
             {
                 RewardSubmenuConfig sub = s.Submenus[i];
                 if (sub != null && !string.IsNullOrEmpty(sub.EntryRewardTitle) &&
-                    string.Equals(rewardTitle, sub.EntryRewardTitle, StringComparison.OrdinalIgnoreCase))
+                    RewardTitlesMatch(rewardTitle, sub.EntryRewardTitle))
                 {
+                    LogDebug($"Matched Submenu '{sub.Id}' ('{sub.Name}') via reward '{rewardTitle}'.");
                     ApplyMenuTransition(s, sub.Id, dryRun: false, out MenuEvaluationResult eval);
                     TryRefundCurrentRedemptionIfConfigured(s);
 
@@ -338,6 +388,7 @@ public class CPHInline
                     return true;
                 }
             }
+            LogDebug($"HandleRewardRedemption: reward '{rewardTitle}' did not match BackButton or any Submenu.");
         }
         catch (Exception ex)
         {
@@ -352,8 +403,13 @@ public class CPHInline
         try
         {
             RewardMenuSettings s = GetLoadedSettings();
-            if (!s.Enabled) return true;
+            if (!s.Enabled)
+            {
+                LogDebug("OpenMenuById skipped: plugin disabled.");
+                return true;
+            }
             string menuId = GetArgString("menuId");
+            LogDebug($"OpenMenuById: menuId='{menuId}'");
             string lang = GetStoredLanguageFast();
 
             if (!string.IsNullOrEmpty(menuId) && FindSubmenuById(s, menuId) == null)
@@ -365,6 +421,7 @@ public class CPHInline
             }
 
             ApplyMenuTransition(s, menuId, dryRun: false, out MenuEvaluationResult eval);
+            LogDebug($"OpenMenuById transitioned to '{eval.TargetMenuName}' (enabled={eval.EnabledCount}, disabled={eval.DisabledCount}).");
             if (s.NotifyChatOnSwitch)
             {
                 string key = string.IsNullOrEmpty(menuId) ? "rmMsgReturnedMain" : "rmMsgMenuOpened";
@@ -471,12 +528,112 @@ public class CPHInline
         return false;
     }
 
+    private static string StripOrderPrefix(string title)
+    {
+        if (string.IsNullOrEmpty(title)) return "";
+        string cur = title.Trim();
+        for (int pass = 0; pass < 4; pass++)
+        {
+            string before = cur;
+            cur = InvisibleOrderPrefixRegex.Replace(cur, "").TrimStart();
+            cur = VisibleOrderPrefixRegex.Replace(cur, "").TrimStart();
+            if (string.Equals(cur, before, StringComparison.Ordinal))
+                break;
+        }
+        return string.IsNullOrEmpty(cur) ? title.Trim() : cur;
+    }
+
+    private static bool HasOrderPrefix(string title)
+    {
+        if (string.IsNullOrEmpty(title)) return false;
+        string trimmed = title.Trim();
+        return InvisibleOrderPrefixRegex.IsMatch(trimmed) || VisibleOrderPrefixRegex.IsMatch(trimmed);
+    }
+
+    private static bool RewardTitlesMatch(string a, string b)
+    {
+        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+        if (string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+        return string.Equals(StripOrderPrefix(a), StripOrderPrefix(b), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ContainsTitleMatch(List<string> list, string title)
+    {
+        if (list == null || string.IsNullOrEmpty(title)) return false;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (RewardTitlesMatch(list[i], title))
+                return true;
+        }
+        return false;
+    }
+
+    private static string BuildOrderPrefix(int oneBasedIndex, string prefixMode)
+    {
+        int clamped = Math.Max(1, oneBasedIndex);
+        if (string.Equals(prefixMode, "invisible", StringComparison.OrdinalIgnoreCase))
+        {
+            int maxSlot = (1 << InvisiblePrefixBits) - 1; // 63
+            int val = Math.Min(maxSlot, clamped);
+            char[] bits = new char[InvisiblePrefixBits];
+            for (int b = 0; b < InvisiblePrefixBits; b++)
+            {
+                int shift = InvisiblePrefixBits - 1 - b;
+                bits[b] = ((val >> shift) & 1) == 1 ? InvisibleOneChar : InvisibleZeroChar;
+            }
+            return new string(bits);
+        }
+        return clamped.ToString("D2", CultureInfo.InvariantCulture) + "_";
+    }
+
+    private static string TruncateSafeUnicode(string text, int maxLen)
+    {
+        if (string.IsNullOrEmpty(text) || maxLen <= 0) return "";
+        if (text.Length <= maxLen) return text;
+        int len = maxLen;
+        if (len > 0 && char.IsHighSurrogate(text[len - 1]))
+            len--;
+        return text.Substring(0, Math.Max(0, len));
+    }
+
+    private static string FormatOrderedTitle(int oneBasedIndex, string currentTitle, string prefixMode, out bool wasTruncated)
+    {
+        wasTruncated = false;
+        string baseTitle = StripOrderPrefix(currentTitle);
+        string prefix = BuildOrderPrefix(oneBasedIndex, prefixMode);
+        int maxBaseLen = MaxTwitchRewardTitleLength - prefix.Length;
+        if (maxBaseLen < 1) maxBaseLen = 1;
+        if (baseTitle.Length > maxBaseLen)
+        {
+            baseTitle = TruncateSafeUnicode(baseTitle, maxBaseLen).TrimEnd();
+            wasTruncated = true;
+        }
+        return prefix + baseTitle;
+    }
+
+    private static string FormatTitleForLog(string title)
+    {
+        if (string.IsNullOrEmpty(title)) return "";
+        Match m = InvisibleOrderPrefixRegex.Match(title);
+        if (m.Success && m.Length > 0)
+        {
+            int decoded = 0;
+            for (int i = 0; i < m.Length; i++)
+            {
+                decoded = (decoded << 1) | (title[i] == InvisibleOneChar ? 1 : 0);
+            }
+            return "[ZW#" + decoded.ToString("D2", CultureInfo.InvariantCulture) + "]" + title.Substring(m.Length);
+        }
+        return title;
+    }
+
     private bool MatchesAnyGroupOrTitle(RewardSnapshot r, List<string> groups, List<string> titles)
     {
         if (r == null) return false;
         if (!string.IsNullOrEmpty(r.Group) && ContainsIgnoreCase(groups, r.Group))
             return true;
-        if (!string.IsNullOrEmpty(r.Title) && ContainsIgnoreCase(titles, r.Title))
+        if (!string.IsNullOrEmpty(r.Title) && ContainsTitleMatch(titles, r.Title))
             return true;
         return false;
     }
@@ -614,7 +771,7 @@ public class CPHInline
             {
                 for (int oi = 0; oi < order.Count; oi++)
                 {
-                    if (string.Equals(order[oi], r.Title, StringComparison.OrdinalIgnoreCase))
+                    if (RewardTitlesMatch(order[oi], r.Title))
                     {
                         rank = oi;
                         break;
@@ -680,7 +837,7 @@ public class CPHInline
                 bool hasDisabled = false;
                 for (int i = 0; i < grp.Count; i++)
                 {
-                    if (ContainsIgnoreCase(configuredOrder, grp[i].Title)) hasOrderedItem = true;
+                    if (ContainsTitleMatch(configuredOrder, grp[i].Title)) hasOrderedItem = true;
                     if (grp[i].Enabled) hasEnabled = true;
                     else hasDisabled = true;
                 }
@@ -752,6 +909,146 @@ public class CPHInline
                 return true;
         }
         return false;
+    }
+
+    private List<RewardRenamePlanItem> BuildMenuRenamePlan(RewardMenuSettings s, string targetMenuId, List<RewardSnapshot> allRewards, bool stripOnly, out MenuEvaluationResult eval)
+    {
+        eval = EvaluateMenuState(s, targetMenuId, allRewards ?? new List<RewardSnapshot>());
+        var plan = new List<RewardRenamePlanItem>();
+        if (eval == null || eval.VisibleRewards == null || eval.VisibleRewards.Count == 0)
+            return plan;
+
+        string mode = s != null ? s.RenamePrefixMode : "numeric";
+        var visibleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < eval.VisibleRewards.Count; i++)
+        {
+            if (eval.VisibleRewards[i] != null && !string.IsNullOrEmpty(eval.VisibleRewards[i].Id))
+                visibleIds.Add(eval.VisibleRewards[i].Id);
+        }
+
+        // Titles owned by rewards NOT part of this rename batch (cannot be freed during batch)
+        var lockedTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (allRewards != null)
+        {
+            for (int i = 0; i < allRewards.Count; i++)
+            {
+                RewardSnapshot r = allRewards[i];
+                if (r == null || string.IsNullOrEmpty(r.Title)) continue;
+                if (!visibleIds.Contains(r.Id ?? ""))
+                    lockedTitles.Add(r.Title);
+            }
+        }
+
+        var reservedTargetTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < eval.VisibleRewards.Count; i++)
+        {
+            RewardSnapshot r = eval.VisibleRewards[i];
+            if (r == null) continue;
+
+            bool truncated = false;
+            string oldTitle = r.Title ?? "";
+            string newTitle = stripOnly
+                ? StripOrderPrefix(oldTitle)
+                : FormatOrderedTitle(i + 1, oldTitle, mode, out truncated);
+
+            var item = new RewardRenamePlanItem
+            {
+                RewardId = r.Id ?? "",
+                OldTitle = oldTitle,
+                NewTitle = newTitle,
+                Cost = r.Cost,
+                IsOurs = r.IsOurs,
+                WasTruncated = truncated
+            };
+
+            if (string.IsNullOrEmpty(item.RewardId))
+            {
+                item.SkippedReason = "Keine Reward-ID vorhanden";
+            }
+            else if (!r.IsOurs)
+            {
+                item.SkippedReason = "Externer Reward (IsOurs=false) — Twitch erlaubt Umbenennen nur für Streamer.bot-Rewards";
+                if (!string.IsNullOrEmpty(oldTitle))
+                    reservedTargetTitles.Add(oldTitle);
+            }
+            else if (string.Equals(oldTitle, newTitle, StringComparison.Ordinal))
+            {
+                item.SkippedReason = "Unverändert";
+                if (!string.IsNullOrEmpty(newTitle))
+                    reservedTargetTitles.Add(newTitle);
+            }
+            else if (string.IsNullOrWhiteSpace(newTitle))
+            {
+                item.SkippedReason = "Ziel-Titel wäre leer";
+            }
+            else if (lockedTitles.Contains(newTitle) || reservedTargetTitles.Contains(newTitle))
+            {
+                item.SkippedReason = "Titel-Kollision mit anderem Reward";
+                if (!string.IsNullOrEmpty(oldTitle))
+                    reservedTargetTitles.Add(oldTitle);
+            }
+            else
+            {
+                reservedTargetTitles.Add(newTitle);
+            }
+
+            plan.Add(item);
+        }
+
+        return plan;
+    }
+
+    private void ExecuteRewardRenamePlan(List<RewardRenamePlanItem> plan, int delayMs, out int renamedCount, out int skippedCount, out int errorCount, out List<string> logLines)
+    {
+        renamedCount = 0;
+        skippedCount = 0;
+        errorCount = 0;
+        logLines = new List<string>();
+        if (plan == null || plan.Count == 0) return;
+
+        int safeDelay = Math.Max(100, Math.Min(2000, delayMs));
+        var activeItems = new List<RewardRenamePlanItem>();
+        for (int i = 0; i < plan.Count; i++)
+        {
+            RewardRenamePlanItem item = plan[i];
+            if (item == null) continue;
+            if (!string.IsNullOrEmpty(item.SkippedReason))
+            {
+                skippedCount++;
+                if (!string.Equals(item.SkippedReason, "Unverändert", StringComparison.Ordinal))
+                    logLines.Add("  ⚠️ Übersprungen: " + FormatTitleForLog(item.OldTitle) + " — " + item.SkippedReason);
+            }
+            else
+            {
+                activeItems.Add(item);
+            }
+        }
+
+        lock (StateLock)
+        {
+            for (int i = 0; i < activeItems.Count; i++)
+            {
+                RewardRenamePlanItem item = activeItems[i];
+                try
+                {
+                    CPH.UpdateRewardTitle(item.RewardId, item.NewTitle);
+                    renamedCount++;
+                    string truncNote = item.WasTruncated ? " [auf 45 Zeichen gekürzt]" : "";
+                    logLines.Add("  ✅ " + FormatTitleForLog(item.OldTitle) + " → " + FormatTitleForLog(item.NewTitle) + truncNote + " (ID unverändert)");
+                    CPH.LogInfo($"{LogTag} Renamed reward ({item.RewardId}): '{SanitizeLogText(FormatTitleForLog(item.OldTitle))}' -> '{SanitizeLogText(FormatTitleForLog(item.NewTitle))}'");
+                }
+                catch (Exception ex)
+                {
+                    errorCount++;
+                    string errMsg = SanitizeLogText(ex.Message);
+                    logLines.Add("  ❌ Fehler bei " + FormatTitleForLog(item.OldTitle) + ": " + errMsg);
+                    CPH.LogError($"{LogTag} UpdateRewardTitle failed for '{SanitizeLogText(FormatTitleForLog(item.OldTitle))}' ({item.RewardId}): {errMsg}");
+                }
+
+                if (safeDelay > 0 && i < activeItems.Count - 1)
+                    Thread.Sleep(safeDelay);
+            }
+        }
     }
 
     private void TryRefundCurrentRedemptionIfConfigured(RewardMenuSettings s)
@@ -1009,6 +1306,19 @@ public class CPHInline
                 return dl;
             }
 
+            if (RequireSha256Verification)
+            {
+                string shaFileName = kind == "update" ? "update.sb" : "import.sb";
+                string sumsUrl = string.Format(CultureInfo.InvariantCulture, GitHubRawFileUrlTemplate, Uri.EscapeDataString(check.TagOrRef), Sha256SumsFileName);
+                byte[] sumsBytes = HttpGetBoundedBytes(sumsUrl, "raw.githubusercontent.com", "text/plain", UpdateCheckTimeoutMs, MaxSha256SumsBytes);
+                string sumsContent = sumsBytes != null ? Encoding.UTF8.GetString(sumsBytes) : null;
+                if (!VerifyPayloadSha256(content, shaFileName, sumsContent, out string shaError))
+                {
+                    dl.ErrorMessage = "SHA-256-Prüfung fehlgeschlagen: " + shaError;
+                    return dl;
+                }
+            }
+
             EnsurePluginDirectoryAndReadmeLink();
             string baseDir = Path.GetFullPath(GetUpdateOutputDirectory());
             string verDir = Path.GetFullPath(GetUpdateVersionDirectory(check.FolderName));
@@ -1232,18 +1542,159 @@ public class CPHInline
     // =========================================================================
     // GITHUB HTTP & SECURITY HELPERS (PRIVATE REPO TOKEN SUPPORT!)
     // =========================================================================
+    private const string DpapiSecretPrefix = "dpapi:";
+
+    private static bool ResolveProtectedDataTypes(out Type pdType, out Type scopeType)
+    {
+        pdType = Type.GetType("System.Security.Cryptography.ProtectedData, System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a", false)
+            ?? Type.GetType("System.Security.Cryptography.ProtectedData, System.Security.Cryptography.ProtectedData", false)
+            ?? Type.GetType("System.Security.Cryptography.ProtectedData, System.Security", false);
+        scopeType = Type.GetType("System.Security.Cryptography.DataProtectionScope, System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a", false)
+            ?? Type.GetType("System.Security.Cryptography.DataProtectionScope, System.Security.Cryptography.ProtectedData", false)
+            ?? Type.GetType("System.Security.Cryptography.DataProtectionScope, System.Security", false);
+        if (pdType == null || scopeType == null)
+        {
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.Load("System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a");
+                if (asm != null)
+                {
+                    pdType = asm.GetType("System.Security.Cryptography.ProtectedData", false);
+                    scopeType = asm.GetType("System.Security.Cryptography.DataProtectionScope", false);
+                }
+            }
+            catch { }
+        }
+        return pdType != null && scopeType != null;
+    }
+
+    private static bool TryProtectSecretDpapi(string plainText, out string protectedText)
+    {
+        protectedText = null;
+        try
+        {
+            if (!ResolveProtectedDataTypes(out Type pdType, out Type scopeType))
+                return false;
+
+            object currentUserScope = Enum.Parse(scopeType, "CurrentUser");
+            var method = pdType.GetMethod("Protect", new Type[] { typeof(byte[]), typeof(byte[]), scopeType });
+            if (method == null)
+                return false;
+
+            byte[] plainBytes = new UTF8Encoding(false).GetBytes(plainText);
+            byte[] cipherBytes = (byte[])method.Invoke(null, new object[] { plainBytes, null, currentUserScope });
+            if (cipherBytes == null || cipherBytes.Length == 0)
+                return false;
+
+            protectedText = DpapiSecretPrefix + Convert.ToBase64String(cipherBytes);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryUnprotectSecretDpapi(string storedText, out string plainText)
+    {
+        plainText = null;
+        try
+        {
+            if (string.IsNullOrEmpty(storedText) || !storedText.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
+                return false;
+
+            if (!ResolveProtectedDataTypes(out Type pdType, out Type scopeType))
+                return false;
+
+            object currentUserScope = Enum.Parse(scopeType, "CurrentUser");
+            var method = pdType.GetMethod("Unprotect", new Type[] { typeof(byte[]), typeof(byte[]), scopeType });
+            if (method == null)
+                return false;
+
+            byte[] cipherBytes = Convert.FromBase64String(storedText.Substring(DpapiSecretPrefix.Length).Trim());
+            byte[] plainBytes = (byte[])method.Invoke(null, new object[] { cipherBytes, null, currentUserScope });
+            if (plainBytes == null)
+                return false;
+
+            plainText = new UTF8Encoding(false).GetString(plainBytes);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    protected string ReadSecretFile(string fileName)
+    {
+        try
+        {
+            string safeName = Path.GetFileName(fileName ?? "");
+            if (string.IsNullOrEmpty(safeName)) return "";
+            string path = Path.Combine(GetDataDirectory(), safeName);
+            if (!File.Exists(path)) return "";
+            string raw = SanitizeLogText(File.ReadAllText(path, Encoding.UTF8)).Trim();
+            if (raw.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
+            {
+                return TryUnprotectSecretDpapi(raw, out string decrypted)
+                    ? SanitizeLogText(decrypted).Trim()
+                    : "";
+            }
+            if (!string.IsNullOrEmpty(raw))
+            {
+                try { SaveSecretFile(safeName, raw); } catch { }
+            }
+            return raw;
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    protected bool SaveSecretFile(string fileName, string secretValue)
+    {
+        try
+        {
+            string safeName = Path.GetFileName(fileName ?? "");
+            if (string.IsNullOrEmpty(safeName)) return false;
+            string dataDir = GetDataDirectory();
+            Directory.CreateDirectory(dataDir);
+            string path = Path.Combine(dataDir, safeName);
+            string cleaned = SanitizeLogText(secretValue ?? "").Trim();
+            if (string.IsNullOrEmpty(cleaned))
+            {
+                if (File.Exists(path)) File.Delete(path);
+                return true;
+            }
+            if (!TryProtectSecretDpapi(cleaned, out string toWrite) || string.IsNullOrEmpty(toWrite) || !toWrite.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
+            {
+                CPH.LogWarn($"{LogTag} DPAPI nicht verfügbar - Secret wurde NICHT gespeichert (kein Klartext-Fallback).");
+                return false;
+            }
+            string tmpPath = path + ".tmp";
+            File.WriteAllText(tmpPath, toWrite, new UTF8Encoding(false));
+            if (File.Exists(path))
+                File.Replace(tmpPath, path, null);
+            else
+                File.Move(tmpPath, path);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CPH.LogWarn($"{LogTag} Failed to save secret file: {SanitizeLogText(ex.Message)}");
+            return false;
+        }
+    }
+
     private string GetOptionalGitHubToken()
     {
         try
         {
+            string fileTok = ReadSecretFile(GitHubTokenFileName);
+            if (!string.IsNullOrWhiteSpace(fileTok)) return fileTok;
             string envTok = Environment.GetEnvironmentVariable(GitHubTokenEnvVar);
-            if (!string.IsNullOrWhiteSpace(envTok)) return envTok.Trim();
-            string tokenFile = Path.Combine(GetDataDirectory(), GitHubTokenFileName);
-            if (File.Exists(tokenFile))
-            {
-                string raw = File.ReadAllText(tokenFile, Encoding.UTF8).Trim();
-                if (!string.IsNullOrWhiteSpace(raw)) return raw;
-            }
+            if (!string.IsNullOrWhiteSpace(envTok)) return SanitizeLogText(envTok).Trim();
         }
         catch { }
         return "";
@@ -1308,6 +1759,61 @@ public class CPHInline
             CPH.LogWarn($"{LogTag} HTTP GET failed: {SanitizeLogText(ex.Message)}");
             return null;
         }
+    }
+
+    private bool VerifyPayloadSha256(string payloadText, string expectedFileName, string sha256SumsContent, out string error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(sha256SumsContent))
+        {
+            error = "SHA256SUMS fehlt oder konnte nicht geladen werden.";
+            return false;
+        }
+
+        string expectedHash = null;
+        string[] lines = sha256SumsContent.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i].Trim();
+            if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal))
+                continue;
+
+            int sep = line.IndexOfAny(new char[] { ' ', '\t' });
+            if (sep <= 0)
+                continue;
+
+            string hashPart = line.Substring(0, sep).Trim().ToLowerInvariant();
+            string namePart = line.Substring(sep).Trim().TrimStart('*');
+            if (string.Equals(Path.GetFileName(namePart), expectedFileName, StringComparison.OrdinalIgnoreCase) &&
+                hashPart.Length == 64)
+            {
+                expectedHash = hashPart;
+                break;
+            }
+        }
+
+        if (string.IsNullOrEmpty(expectedHash))
+        {
+            error = "Kein SHA-256-Eintrag für '" + expectedFileName + "' in SHA256SUMS gefunden.";
+            return false;
+        }
+
+        using (var sha = SHA256.Create())
+        {
+            byte[] bytes = new UTF8Encoding(false).GetBytes(payloadText ?? "");
+            byte[] hash = sha.ComputeHash(bytes);
+            var sb = new StringBuilder(64);
+            for (int i = 0; i < hash.Length; i++)
+                sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+            string actualHash = sb.ToString();
+
+            if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+            {
+                error = "Hash-Abweichung für '" + expectedFileName + "' (erwartet: " + expectedHash.Substring(0, 12) + "..., erhalten: " + actualHash.Substring(0, 12) + "...).";
+                return false;
+            }
+        }
+        return true;
     }
 
     private bool ValidateStreamerBotImportPayload(string payload, out string error)
@@ -2428,12 +2934,22 @@ public class CPHInline
 
           <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
             <DockPanel LastChildFill=""True"">
-              <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,8"">
+              <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,6"">
                 <TextBlock Text=""🎮 TWITCH-KANALPUNKTE VORSCHAU (KLICKBAR &amp; SORTIERBAR!)"" Style=""{StaticResource CardTitleStyle}"" Margin=""0"" VerticalAlignment=""Center""/>
                 <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
                   <TextBlock x:Name=""TxtSimCount"" Text=""0 Rewards geladen"" Style=""{StaticResource HintStyle}"" VerticalAlignment=""Center"" Margin=""0,0,10,0""/>
                   <Button x:Name=""BtnSimApplyOrder"" Content=""⚡ Reihenfolge auf Twitch"" Style=""{StaticResource GreenButton}"" Padding=""8,3"" Margin=""0,0,6,0"" ToolTip=""Deaktiviert und aktiviert Rewards gleicher Kosten in exakt dieser Reihenfolge live auf Twitch""/>
                   <Button x:Name=""BtnSimResetOrder"" Content=""↺ Sortierung"" Style=""{StaticResource DarkButton}"" Padding=""8,3""/>
+                </StackPanel>
+              </DockPanel>
+              <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,8"">
+                <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
+                  <TextBlock Text=""🏷️ Sortier-Präfix:"" Foreground=""#9A9AB0"" FontSize=""11.5"" VerticalAlignment=""Center"" Margin=""0,0,8,0""/>
+                  <ComboBox x:Name=""CmbSimPrefixMode"" Width=""195"" Style=""{StaticResource DarkComboBox}"" Margin=""0,0,8,0"" ToolTip=""Wähle zwischen sichtbarer Nummerierung (01_Reward) oder unsichtbarem Zero-Width-Präfix""/>
+                </StackPanel>
+                <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
+                  <Button x:Name=""BtnSimRenameOrder"" Content=""🏷️ Umbenennen (ID bleibt)"" Style=""{StaticResource PrimaryButton}"" Padding=""9,3"" Margin=""0,0,6,0"" ToolTip=""Benennt alle eigenen Rewards dieses Menüs per Twitch-API in exakter GUI-Reihenfolge um — die Reward-ID bleibt zu 100 % unverändert""/>
+                  <Button x:Name=""BtnSimStripPrefixes"" Content=""🧹 Präfixe entfernen"" Style=""{StaticResource DarkButton}"" Padding=""8,3"" ToolTip=""Entfernt sichtbare (01_) und unsichtbare Sortier-Präfixe aller eigenen Rewards dieses Menüs (ID bleibt unverändert)""/>
                 </StackPanel>
               </DockPanel>
               <Border DockPanel.Dock=""Top"" Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
@@ -2507,9 +3023,16 @@ public class CPHInline
             </Border>
             <CheckBox x:Name=""ChkAutoUpd"" Content=""Automatisch auf Updates prüfen (alle 24h)"" Margin=""0,0,0,10""/>
             <CheckBox x:Name=""ChkNotifyChat"" Content=""Bei neuem Update im Twitch-Chat benachrichtigen"" Margin=""0,0,0,14""/>
-            <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""10,8"">
-              <TextBlock Text=""🔑 Privates Repository: Für automatische Updates &amp; Changelog ein GitHub PAT (Contents: Read-only) in plugins\sbot_rewardmenu\data\github_token.txt ablegen."" Style=""{StaticResource HintStyle}"" LineHeight=""17""/>
-            </Border>
+
+            <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+            <TextBlock Text=""🔑 GITHUB-TOKEN (OPTIONAL, DPAPI-VERSCHLÜSSELT)"" Style=""{StaticResource CardTitleStyle}""/>
+            <TextBlock x:Name=""TxtTokenStatus"" Text=""Status: wird geprüft..."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,6""/>
+            <PasswordBox x:Name=""PwdGitHubToken"" Background=""#17171E"" Foreground=""#F0F0F8"" BorderBrush=""#3A3A4C"" BorderThickness=""1"" Padding=""8,5"" CaretBrush=""#F0F0F8"" Margin=""0,0,0,8""/>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""8""/><ColumnDefinition Width=""Auto""/></Grid.ColumnDefinitions>
+              <Button x:Name=""BtnSaveToken"" Grid.Column=""0"" Content=""🔒 Token verschlüsselt speichern"" Style=""{StaticResource DarkButton}""/>
+              <Button x:Name=""BtnClearToken"" Grid.Column=""2"" Content=""🗑️ Entfernen"" Style=""{StaticResource DangerButton}""/>
+            </Grid>
           </StackPanel>
         </Border>
         <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
@@ -2955,11 +3478,18 @@ public class CPHInline
         var btnSimReset = (Button)win.FindName("BtnSimReset");
         var btnSimApplyOrder = (Button)win.FindName("BtnSimApplyOrder");
         var btnSimResetOrder = (Button)win.FindName("BtnSimResetOrder");
+        var cmbSimPrefixMode = (ComboBox)win.FindName("CmbSimPrefixMode");
+        var btnSimRenameOrder = (Button)win.FindName("BtnSimRenameOrder");
+        var btnSimStripPrefixes = (Button)win.FindName("BtnSimStripPrefixes");
         var txtSimBreadcrumb = (TextBlock)win.FindName("TxtSimBreadcrumb");
         var txtSimCount = (TextBlock)win.FindName("TxtSimCount");
         var pnlSimTiles = (WrapPanel)win.FindName("PnlSimTiles");
         var btnSimShowAll = (Button)win.FindName("BtnSimShowAll");
         var txtSimLog = (TextBlock)win.FindName("TxtSimLog");
+
+        cmbSimPrefixMode.Items.Add("01_ Sichtbar (Standard)");
+        cmbSimPrefixMode.Items.Add("Unsichtbar (Zero-Width)");
+        cmbSimPrefixMode.SelectedIndex = 0;
 
         // Tab 3 controls
         var cmbLang = (ComboBox)win.FindName("CmbLang");
@@ -3017,6 +3547,10 @@ public class CPHInline
         var btnDlUpd = (Button)win.FindName("BtnDlUpd");
         var btnRollback = (Button)win.FindName("BtnRollback");
         var btnOpenUpdDir = (Button)win.FindName("BtnOpenUpdDir");
+        var txtTokenStatus = (TextBlock)win.FindName("TxtTokenStatus");
+        var pwdGitHubToken = (PasswordBox)win.FindName("PwdGitHubToken");
+        var btnSaveToken = (Button)win.FindName("BtnSaveToken");
+        var btnClearToken = (Button)win.FindName("BtnClearToken");
 
         // Tab 5 controls
         var chkDebug = (CheckBox)win.FindName("ChkDebug");
@@ -3038,6 +3572,7 @@ public class CPHInline
         var pnlChangelogList = (StackPanel)win.FindName("PnlChangelogList");
 
         bool isWindowClosed = false;
+        bool isBindingUi = false;
         win.Closed += delegate { isWindowClosed = true; };
 
         // Tab 1 Submenu list management
@@ -3199,6 +3734,7 @@ public class CPHInline
             int delayParsed;
             if (int.TryParse((txtEnableDelayMs.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out delayParsed))
                 working.EnableDelayMs = Math.Max(0, Math.Min(2000, delayParsed));
+            working.RenamePrefixMode = cmbSimPrefixMode.SelectedIndex == 1 ? "invisible" : "numeric";
         };
 
         // Tab 2: INTERACTIVE SIMULATOR (WITH PER-MENU REWARD SORTING)
@@ -3220,7 +3756,7 @@ public class CPHInline
             }
             var newOrder = new List<string>(currentVisible.Count);
             for (int i = 0; i < currentVisible.Count; i++)
-                newOrder.Add(currentVisible[i].Title ?? "");
+                newOrder.Add(StripOrderPrefix(currentVisible[i].Title ?? ""));
             string moved = newOrder[fromIdx];
             newOrder.RemoveAt(fromIdx);
             newOrder.Insert(toIdx, moved);
@@ -3261,13 +3797,13 @@ public class CPHInline
             {
                 RewardSnapshot r = eval.VisibleRewards[i];
                 bool isBack = !string.IsNullOrEmpty(working.BackButtonTitle) &&
-                    string.Equals(r.Title, working.BackButtonTitle, StringComparison.OrdinalIgnoreCase);
+                    RewardTitlesMatch(r.Title, working.BackButtonTitle);
 
                 RewardSubmenuConfig opensSub = null;
                 for (int sIdx = 0; sIdx < working.Submenus.Count; sIdx++)
                 {
                     if (working.Submenus[sIdx] != null && !string.IsNullOrEmpty(working.Submenus[sIdx].EntryRewardTitle) &&
-                        string.Equals(r.Title, working.Submenus[sIdx].EntryRewardTitle, StringComparison.OrdinalIgnoreCase))
+                        RewardTitlesMatch(r.Title, working.Submenus[sIdx].EntryRewardTitle))
                     {
                         opensSub = working.Submenus[sIdx];
                         break;
@@ -3343,7 +3879,10 @@ public class CPHInline
                 });
                 tileContent.Children.Add(new TextBlock
                 {
-                    Text = (string.IsNullOrEmpty(r.Group) ? "(ohne Gruppe)" : r.Group) + "  •  " + r.Cost + " Pkt." + (r.IsOurs ? "" : "  ⚠️ extern"),
+                    Text = (string.IsNullOrEmpty(r.Group) ? "(ohne Gruppe)" : r.Group)
+                        + "  •  " + r.Cost + " Pkt."
+                        + (InvisibleOrderPrefixRegex.IsMatch(r.Title ?? "") ? "  •  [ZW]" : "")
+                        + (r.IsOurs ? "" : "  ⚠️ extern"),
                     Foreground = brush(165, 165, 190),
                     FontSize = 11,
                     Margin = new Thickness(0, 3, 0, 0)
@@ -3418,6 +3957,33 @@ public class CPHInline
                 logSb.AppendLine("⚠️ HINWEISE:");
                 for (int i = 0; i < eval.Warnings.Count; i++)
                     logSb.AppendLine("  ! " + eval.Warnings[i]);
+                logSb.AppendLine();
+            }
+
+            // Preview planned ID-preserving renames for the current menu
+            List<RewardRenamePlanItem> renamePreview = BuildMenuRenamePlan(working, eval.TargetMenuId, simRewards, stripOnly: false, out _);
+            var previewChanges = new List<RewardRenamePlanItem>();
+            for (int i = 0; i < renamePreview.Count; i++)
+            {
+                if (string.IsNullOrEmpty(renamePreview[i].SkippedReason))
+                    previewChanges.Add(renamePreview[i]);
+            }
+            string modeLabel = string.Equals(working.RenamePrefixMode, "invisible", StringComparison.OrdinalIgnoreCase)
+                ? "Unsichtbar (Zero-Width)"
+                : "Sichtbar (01_)";
+            logSb.AppendLine("🏷️ UMBENENNUNGS-VORSCHAU [" + modeLabel + "] (ID bleibt unverändert):");
+            if (previewChanges.Count == 0)
+            {
+                logSb.AppendLine("  ✓ Alle eigenen Rewards entsprechen bereits diesem Präfix-Modus.");
+            }
+            else
+            {
+                for (int i = 0; i < previewChanges.Count; i++)
+                {
+                    RewardRenamePlanItem it = previewChanges[i];
+                    string truncNote = it.WasTruncated ? " [45-Zeichen-Limit]" : "";
+                    logSb.AppendLine("  • " + FormatTitleForLog(it.OldTitle) + " → " + FormatTitleForLog(it.NewTitle) + truncNote);
+                }
             }
             txtSimLog.Text = logSb.ToString().TrimEnd();
         };
@@ -3477,6 +4043,96 @@ public class CPHInline
             if (!simLoadedOnce) reloadLiveRewardsForSim();
             else renderSimulator(simCurrentMenuId);
         };
+        Action<bool> runRewardRenameBatch = delegate(bool stripOnly)
+        {
+            if (simBusy) return;
+            syncWorkingHeaderFields();
+            if (simRewards.Count == 0)
+            {
+                simRewards = LoadLiveStreamerBotRewards(out string _);
+                simLoadedOnce = true;
+            }
+
+            List<RewardRenamePlanItem> plan = BuildMenuRenamePlan(working, simCurrentMenuId, simRewards, stripOnly, out MenuEvaluationResult eval);
+            var pending = new List<RewardRenamePlanItem>();
+            for (int i = 0; i < plan.Count; i++)
+            {
+                if (string.IsNullOrEmpty(plan[i].SkippedReason))
+                    pending.Add(plan[i]);
+            }
+
+            if (pending.Count == 0)
+            {
+                txtStatus.Text = stripOnly
+                    ? "Keine Sortier-Präfixe bei eigenen Rewards dieses Menüs gefunden."
+                    : "Alle eigenen Rewards dieses Menüs haben bereits den passenden sortierten Titel.";
+                return;
+            }
+
+            var confirmSb = new StringBuilder();
+            confirmSb.AppendLine(stripOnly
+                ? ("Sollen die Sortier-Präfixe von " + pending.Count + " Reward(s) im Menü '" + eval.TargetMenuName + "' entfernt werden?")
+                : ("Sollen " + pending.Count + " Reward(s) im Menü '" + eval.TargetMenuName + "' in exakter GUI-Reihenfolge umbenannt werden?"));
+            confirmSb.AppendLine("Hinweis: Die Twitch Reward-IDs bleiben dabei zu 100 % unverändert!");
+            confirmSb.AppendLine();
+            int showMax = Math.Min(12, pending.Count);
+            for (int i = 0; i < showMax; i++)
+                confirmSb.AppendLine("• " + FormatTitleForLog(pending[i].OldTitle) + "  →  " + FormatTitleForLog(pending[i].NewTitle));
+            if (pending.Count > showMax)
+                confirmSb.AppendLine("... und " + (pending.Count - showMax) + " weitere.");
+
+            string dlgTitle = stripOnly ? "Präfixe entfernen" : "Rewards umbenennen (ID bleibt erhalten)";
+            if (MessageBox.Show(win, confirmSb.ToString(), dlgTitle, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+
+            simBusy = true;
+            int delaySnap = working.EnableDelayMs;
+            string menuIdSnap = simCurrentMenuId;
+            string menuNameSnap = eval.TargetMenuName;
+            txtStatus.Text = stripOnly
+                ? ("🧹 Entferne Präfixe bei " + pending.Count + " Reward(s) auf Twitch...")
+                : ("🏷️ Benenne " + pending.Count + " Reward(s) auf Twitch um (ID bleibt unverändert)...");
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                ExecuteRewardRenamePlan(plan, delaySnap, out int renamed, out int skipped, out int errors, out List<string> renameLog);
+                List<RewardSnapshot> refreshed = LoadLiveStreamerBotRewards(out string _);
+                win.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    simBusy = false;
+                    if (isWindowClosed) return;
+                    simRewards = refreshed;
+                    MenuEvaluationResult updatedEval = EvaluateMenuState(working, menuIdSnap, simRewards);
+                    drawSimulatorResult(updatedEval, false);
+                    populateRewardDropdowns();
+
+                    var resultSb = new StringBuilder();
+                    resultSb.AppendLine(stripOnly
+                        ? "🧹 PRÄFIXE ENTFERNT (IDs unverändert)"
+                        : "🏷️ REWARDS UMBENANNT (IDs unverändert)");
+                    resultSb.AppendLine("Menü: " + menuNameSnap);
+                    resultSb.AppendLine("Umbenannt: " + renamed + " | Übersprungen: " + skipped + " | Fehler: " + errors);
+                    resultSb.AppendLine();
+                    for (int i = 0; i < renameLog.Count; i++)
+                        resultSb.AppendLine(renameLog[i]);
+                    txtSimLog.Text = resultSb.ToString().TrimEnd();
+                    txtStatus.Text = (stripOnly ? "🧹 " : "🏷️ ") + renamed + " Reward(s) erfolgreich umbenannt" + (errors > 0 ? (" (" + errors + " Fehler)") : "") + " — Reward-IDs unverändert.";
+                }));
+            });
+        };
+
+        cmbSimPrefixMode.SelectionChanged += delegate
+        {
+            if (isBindingUi) return;
+            syncWorkingHeaderFields();
+            if (simLoadedOnce)
+            {
+                MenuEvaluationResult preview = EvaluateMenuState(working, simCurrentMenuId, simRewards);
+                drawSimulatorResult(preview, false);
+            }
+        };
+        btnSimRenameOrder.Click += delegate { runRewardRenameBatch(false); };
+        btnSimStripPrefixes.Click += delegate { runRewardRenameBatch(true); };
         btnSimLoad.Click += delegate { reloadLiveRewardsForSim(); };
         btnSimReset.Click += delegate { renderSimulator(""); };
         btnSimApplyOrder.Click += delegate { runLiveSimulatorApply(simCurrentMenuId, true); };
@@ -3561,7 +4217,6 @@ public class CPHInline
         btnResetTexts.Click += delegate { working.CustomMessages.Clear(); loadSelectedMsg(); };
 
         // Tab 4 Update events
-        bool isBindingUi = false;
         int updateCheckSeq = 0;
 
         Action updateRadioBorders = delegate
@@ -3644,7 +4299,23 @@ public class CPHInline
                         {
                             string rawVer = string.IsNullOrWhiteSpace(res.DisplayVersion) ? "unbekannt" : res.DisplayVersion.Trim();
                             string remoteVer = rawVer.StartsWith("v", StringComparison.OrdinalIgnoreCase) || rawVer == "unbekannt" ? rawVer : ("v" + rawVer);
-                            txtUpdBannerRemote.Text = "Remote-Version: " + remoteVer;
+                            string _uRemClean = (remoteVer ?? "").Trim();
+                            if (_uRemClean.StartsWith("vdev-", StringComparison.OrdinalIgnoreCase)) _uRemClean = _uRemClean.Substring(1);
+                            bool _uIsDev = (rbChanDev != null && rbChanDev.IsChecked == true) || _uRemClean.StartsWith("dev-", StringComparison.OrdinalIgnoreCase);
+                            if (_uIsDev)
+                            {
+                                string _uRemSha = _uRemClean.StartsWith("dev-", StringComparison.OrdinalIgnoreCase) ? _uRemClean.Substring(4).Trim() : ((_uRemClean.LastIndexOf('(') >= 0 && _uRemClean.LastIndexOf(')') > _uRemClean.LastIndexOf('(') + 1) ? _uRemClean.Substring(_uRemClean.LastIndexOf('(') + 1, _uRemClean.LastIndexOf(')') - _uRemClean.LastIndexOf('(') - 1).Trim() : _uRemClean); if (_uRemSha.Length > 7) _uRemSha = _uRemSha.Substring(0, 7);
+                                string _uLocSha = "";
+                                try { _uLocSha = (CPH.GetGlobalVar<string>(VarInstalledDevSha, true) ?? "").Trim(); } catch { }
+                                string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
+                                txtUpdBannerVer.Text = "v" + ScriptVersion + " • Commit " + _uLocShort + " (DEV)";
+                                txtUpdBannerRemote.Text = "Remote-Version: v" + ScriptVersion + " • Commit " + _uRemSha + " (DEV)";
+                            }
+                            else
+                            {
+                                txtUpdBannerVer.Text = "v" + ScriptVersion + " (STABLE)";
+                                txtUpdBannerRemote.Text = "Remote-Version: " + (_uRemClean == "unbekannt" || _uRemClean.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? _uRemClean : ("v" + _uRemClean));
+                            }
                             if (res.UpdateAvailable)
                             {
                                 styleUpdateBanner("outdated");
@@ -3677,26 +4348,127 @@ public class CPHInline
             if (!isBindingUi) runAsyncUpdateCheck("dev", false);
         };
 
+        Action refreshTokenStatus = delegate
+        {
+            try
+            {
+                string tokenPath = Path.Combine(GetDataDirectory(), GitHubTokenFileName);
+                if (File.Exists(tokenPath))
+                {
+                    string raw = File.ReadAllText(tokenPath, Encoding.UTF8).Trim();
+                    if (raw.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
+                    {
+                        txtTokenStatus.Text = "🔒 Gespeichert in data\\github_token.txt (Windows DPAPI verschlüsselt)";
+                        txtTokenStatus.Foreground = new SolidColorBrush(Color.FromRgb(74, 222, 128));
+                        return;
+                    }
+                    if (!string.IsNullOrEmpty(raw))
+                    {
+                        txtTokenStatus.Text = "⚠️ Klartext in data\\github_token.txt gefunden (wird beim Prüfen migriert)";
+                        txtTokenStatus.Foreground = new SolidColorBrush(Color.FromRgb(252, 211, 77));
+                        return;
+                    }
+                }
+                string envTok = Environment.GetEnvironmentVariable(GitHubTokenEnvVar);
+                if (!string.IsNullOrWhiteSpace(envTok))
+                {
+                    txtTokenStatus.Text = "🌐 Aktiv über Umgebungsvariable " + GitHubTokenEnvVar;
+                    txtTokenStatus.Foreground = new SolidColorBrush(Color.FromRgb(134, 239, 172));
+                    return;
+                }
+                txtTokenStatus.Text = "Kein Token hinterlegt (nur für private Repos oder höhere API-Limits nötig)";
+                txtTokenStatus.Foreground = new SolidColorBrush(Color.FromRgb(154, 154, 176));
+            }
+            catch { }
+        };
+        try { GetOptionalGitHubToken(); } catch { }
+        refreshTokenStatus();
+
+        btnSaveToken.Click += delegate
+        {
+            string entered = SanitizeLogText(pwdGitHubToken.Password ?? "").Trim();
+            if (string.IsNullOrEmpty(entered))
+            {
+                MessageBox.Show(win, "Bitte einen gültigen GitHub-Token eingeben (oder 'Entfernen' klicken).", "GitHub-Token", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            if (SaveSecretFile(GitHubTokenFileName, entered))
+            {
+                pwdGitHubToken.Password = "";
+                refreshTokenStatus();
+                txtStatus.Text = "🔒 GitHub-Token DPAPI-verschlüsselt gespeichert.";
+            }
+            else
+            {
+                MessageBox.Show(win, "Token konnte nicht gespeichert werden. Details siehe Streamer.bot-Log.", "Fehler", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        };
+
+        btnClearToken.Click += delegate
+        {
+            if (SaveSecretFile(GitHubTokenFileName, ""))
+            {
+                pwdGitHubToken.Password = "";
+                refreshTokenStatus();
+                txtStatus.Text = "🗑️ GitHub-Token entfernt.";
+            }
+        };
+
         btnCheckUpd.Click += delegate
         {
             string ch = rbChanDev.IsChecked == true ? "dev" : "stable";
             runAsyncUpdateCheck(ch, true);
         };
+        Action saveGuiSettingsSilent = null;
+
         btnDlUpd.Click += delegate
         {
             string ch = rbChanDev.IsChecked == true ? "dev" : "stable";
             UpdateDownloadResult dl = PerformUpdateDownload(true, false, ch, ch == "stable");
             styleUpdateBanner(dl.Success ? "ok" : "outdated");
-            txtUpdResult.Text = !dl.Success
-                ? ("❌ Download fehlgeschlagen: " + dl.ErrorMessage)
-                : ("✅ Gespeichert: " + FormatChatSafePath(dl.FilePath, false) + (dl.CopiedToClipboard ? " (in Zwischenablage!)" : ""));
+            if (!dl.Success)
+            {
+                txtUpdResult.Text = "❌ Download fehlgeschlagen: " + dl.ErrorMessage;
+                MessageBox.Show(win, "Update-Download fehlgeschlagen:\n" + dl.ErrorMessage, "Update fehlgeschlagen", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else
+            {
+                if (!dl.CopiedToClipboard && !string.IsNullOrEmpty(dl.FilePath) && File.Exists(dl.FilePath))
+                {
+                    try { Clipboard.SetText(File.ReadAllText(dl.FilePath, Encoding.UTF8)); } catch { }
+                }
+                if (saveGuiSettingsSilent != null) saveGuiSettingsSilent();
+                string version = "v" + dl.DisplayVersion;
+                string msg = "Update " + version + " gespeichert (" + FormatChatSafePath(dl.FilePath, false) + ") & in Zwischenablage kopiert!\n\nIn Streamer.bot: Import → Strg+V → Overwrite Existing → Import.\n\nAlle Einstellungen wurden gespeichert und dieses Fenster wird jetzt automatisch geschlossen, damit der Import in Streamer.bot nicht hängt.";
+                txtUpdResult.Text = "✅ Gespeichert: " + FormatChatSafePath(dl.FilePath, false) + " (in Zwischenablage!)";
+                MessageBox.Show(win, msg, "Update heruntergeladen", MessageBoxButton.OK, MessageBoxImage.Information);
+                win.Close();
+            }
         };
         btnRollback.Click += delegate
         {
+            rbChanStable.IsChecked = true;
+            working.UpdateChannel = "stable";
             UpdateDownloadResult dl = PerformUpdateDownload(true, false, "stable", true);
-            txtUpdResult.Text = !dl.Success
-                ? ("❌ Rollback fehlgeschlagen: " + dl.ErrorMessage)
-                : ("⏪ Stable v" + dl.DisplayVersion + " geladen: " + FormatChatSafePath(dl.FilePath, false));
+            styleUpdateBanner(dl.Success ? "ok" : "outdated");
+            if (!dl.Success)
+            {
+                txtUpdResult.Text = "❌ Rollback fehlgeschlagen: " + dl.ErrorMessage;
+                MessageBox.Show(win, "Rollback fehlgeschlagen:\n" + dl.ErrorMessage, "Rollback fehlgeschlagen", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else
+            {
+                if (!dl.CopiedToClipboard && !string.IsNullOrEmpty(dl.FilePath) && File.Exists(dl.FilePath))
+                {
+                    try { Clipboard.SetText(File.ReadAllText(dl.FilePath, Encoding.UTF8)); } catch { }
+                }
+                if (saveGuiSettingsSilent != null) saveGuiSettingsSilent();
+                string version = "v" + dl.DisplayVersion;
+                string msg = "Rollback auf " + version + " gespeichert (" + FormatChatSafePath(dl.FilePath, false) + ") & in Zwischenablage kopiert!\n\nIn Streamer.bot: Import → Strg+V → Overwrite Existing → Import.\n\nAlle Einstellungen wurden gespeichert und dieses Fenster wird jetzt automatisch geschlossen, damit der Import in Streamer.bot nicht hängt.";
+                txtUpdResult.Text = "⏪ Stable " + version + " geladen: " + FormatChatSafePath(dl.FilePath, false);
+                MessageBox.Show(win, msg, "Stable Rollback bereit", MessageBoxButton.OK, MessageBoxImage.Information);
+                win.Close();
+            }
         };
         btnOpenUpdDir.Click += delegate
         {
@@ -3839,6 +4611,7 @@ public class CPHInline
                 chkNotifySwitch.IsChecked = s.NotifyChatOnSwitch;
                 chkAutoRefund.IsChecked = s.AutoRefundNavigation;
                 txtEnableDelayMs.Text = s.EnableDelayMs.ToString(CultureInfo.InvariantCulture);
+                cmbSimPrefixMode.SelectedIndex = string.Equals(s.RenamePrefixMode, "invisible", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
                 refreshSubmenuList();
                 loadSelectedSubmenu();
 
@@ -3874,6 +4647,17 @@ public class CPHInline
             if (MessageBox.Show(win, "Alle Einstellungen auf Standardwerte zurücksetzen?", "Standardwerte", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             working = RewardMenuSettings.CreateDefaults();
             bindToUi(working);
+        };
+        saveGuiSettingsSilent = delegate
+        {
+            syncWorkingHeaderFields();
+            working.Language = cmbLang.SelectedItem != null ? cmbLang.SelectedItem.ToString() : "de";
+            working.UpdateChannel = rbChanDev.IsChecked == true ? "dev" : "stable";
+            working.CheckForUpdates = chkAutoUpd.IsChecked == true;
+            working.UpdateNotifyChat = chkNotifyChat.IsChecked == true;
+            working.DebugMode = chkDebug.IsChecked == true;
+            working.Normalize();
+            SaveSettingsWithBackup(working, true);
         };
         btnSave.Click += delegate
         {
