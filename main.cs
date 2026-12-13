@@ -312,20 +312,44 @@ public class CPHInline
     }
 
     // Bind directly to Twitch -> Channel Reward Redemption trigger!
+    private bool IsDebugModeEnabled()
+    {
+        try
+        {
+            RewardMenuSettings s = GetLoadedSettings();
+            return s != null && s.DebugMode;
+        }
+        catch { return false; }
+    }
+
+    private void LogDebug(string message)
+    {
+        if (string.IsNullOrEmpty(message) || !IsDebugModeEnabled()) return;
+        try { CPH.LogInfo($"{LogTag} [DEBUG] {SanitizeLogText(message)}"); } catch { }
+    }
+
     // Automatically detects Back button or any configured Submenu EntryRewardTitle.
     public bool HandleRewardRedemption()
     {
         try
         {
             RewardMenuSettings s = GetLoadedSettings();
-            if (!s.Enabled) return true;
+            if (!s.Enabled)
+            {
+                LogDebug("HandleRewardRedemption skipped: plugin disabled.");
+                return true;
+            }
 
             string rewardTitle = GetArgString("rewardName");
             if (string.IsNullOrEmpty(rewardTitle))
                 rewardTitle = GetArgString("rewardTitle");
             if (string.IsNullOrEmpty(rewardTitle))
+            {
+                LogDebug("HandleRewardRedemption skipped: no rewardName/rewardTitle arg present.");
                 return true;
+            }
 
+            LogDebug($"HandleRewardRedemption: rewardTitle='{rewardTitle}', submenus={s.Submenus.Count}");
             string lang = GetStoredLanguageFast();
 
             // 1. Check Back Button
@@ -336,6 +360,7 @@ public class CPHInline
                 RewardSubmenuConfig currentSub = FindSubmenuById(s, currentMenuId);
                 string parentId = currentSub != null ? (currentSub.ParentMenuId ?? "") : "";
 
+                LogDebug($"Matched BackButton '{s.BackButtonTitle}': currentMenu='{currentMenuId}' -> parent='{parentId}'");
                 ApplyMenuTransition(s, parentId, dryRun: false, out MenuEvaluationResult eval);
                 TryRefundCurrentRedemptionIfConfigured(s);
 
@@ -354,6 +379,7 @@ public class CPHInline
                 if (sub != null && !string.IsNullOrEmpty(sub.EntryRewardTitle) &&
                     RewardTitlesMatch(rewardTitle, sub.EntryRewardTitle))
                 {
+                    LogDebug($"Matched Submenu '{sub.Id}' ('{sub.Name}') via reward '{rewardTitle}'.");
                     ApplyMenuTransition(s, sub.Id, dryRun: false, out MenuEvaluationResult eval);
                     TryRefundCurrentRedemptionIfConfigured(s);
 
@@ -362,6 +388,7 @@ public class CPHInline
                     return true;
                 }
             }
+            LogDebug($"HandleRewardRedemption: reward '{rewardTitle}' did not match BackButton or any Submenu.");
         }
         catch (Exception ex)
         {
@@ -376,8 +403,13 @@ public class CPHInline
         try
         {
             RewardMenuSettings s = GetLoadedSettings();
-            if (!s.Enabled) return true;
+            if (!s.Enabled)
+            {
+                LogDebug("OpenMenuById skipped: plugin disabled.");
+                return true;
+            }
             string menuId = GetArgString("menuId");
+            LogDebug($"OpenMenuById: menuId='{menuId}'");
             string lang = GetStoredLanguageFast();
 
             if (!string.IsNullOrEmpty(menuId) && FindSubmenuById(s, menuId) == null)
@@ -389,6 +421,7 @@ public class CPHInline
             }
 
             ApplyMenuTransition(s, menuId, dryRun: false, out MenuEvaluationResult eval);
+            LogDebug($"OpenMenuById transitioned to '{eval.TargetMenuName}' (enabled={eval.EnabledCount}, disabled={eval.DisabledCount}).");
             if (s.NotifyChatOnSwitch)
             {
                 string key = string.IsNullOrEmpty(menuId) ? "rmMsgReturnedMain" : "rmMsgMenuOpened";
