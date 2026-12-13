@@ -28,10 +28,10 @@
   },
   "openGuiAction": "[Reward Menu] - Settings GUI - Open GUI",
   "vars": {
-    "scriptVersion": "REWARDMENU_script_version",
-    "updateChannel": "REWARDMENU_update_channel",
-    "installedDevSha": "REWARDMENU_installed_dev_sha",
-    "language": "REWARDMENU_language"
+    "scriptVersion": "sbot_rewardmenu_script_version",
+    "updateChannel": "sbot_rewardmenu_update_channel",
+    "installedDevSha": "sbot_rewardmenu_installed_dev_sha",
+    "language": "sbot_rewardmenu_language"
   },
   "hasOverlay": false,
   "tags": [

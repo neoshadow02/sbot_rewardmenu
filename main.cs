@@ -67,17 +67,18 @@ public class CPHInline
     private const int MaxImportDecompressedBytes = 4 * 1024 * 1024;
 
     // Global variable keys
-    private const string VarActiveMenuId = "REWARDMENU_active_menu";
-    private const string VarLastSwitchIso = "REWARDMENU_last_switch_iso";
-    private const string VarLanguage = "REWARDMENU_language";
-    private const string VarScriptVersion = "REWARDMENU_script_version";
-    private const string VarUpdateChannel = "REWARDMENU_update_channel";
-    private const string VarInstalledDevSha = "REWARDMENU_installed_dev_sha";
-    private const string VarLatestDevSha = "REWARDMENU_latest_dev_sha";
-    private const string VarLatestVersion = "REWARDMENU_latest_version";
-    private const string VarUpdateAvailable = "REWARDMENU_update_available";
-    private const string VarLastUpdateCheckIso = "REWARDMENU_last_update_check_iso";
-    private const string VarLastManualUpdateIso = "REWARDMENU_last_manual_update_iso";
+    private const string GlobalPrefix = "sbot_rewardmenu_";
+    private const string VarActiveMenuId = GlobalPrefix + "active_menu";
+    private const string VarLastSwitchIso = GlobalPrefix + "last_switch_iso";
+    private const string VarLanguage = GlobalPrefix + "language";
+    private const string VarScriptVersion = GlobalPrefix + "script_version";
+    private const string VarUpdateChannel = GlobalPrefix + "update_channel";
+    private const string VarInstalledDevSha = GlobalPrefix + "installed_dev_sha";
+    private const string VarLatestDevSha = GlobalPrefix + "latest_dev_sha";
+    private const string VarLatestVersion = GlobalPrefix + "latest_version";
+    private const string VarUpdateAvailable = GlobalPrefix + "update_available";
+    private const string VarLastUpdateCheckIso = GlobalPrefix + "last_update_check_iso";
+    private const string VarLastManualUpdateIso = GlobalPrefix + "last_manual_update_iso";
 
     // Thread-safety locks & runtime state
     private static readonly object StateLock = new object();
@@ -2886,7 +2887,7 @@ public class CPHInline
                     <TextBlock Text=""➕ Freie Global-Variable setzen"" FontWeight=""Bold"" FontSize=""11.5"" Foreground=""#C4C4DC"" Margin=""0,0,0,6""/>
                     <Grid Margin=""0,0,0,6"">
                       <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""6""/><ColumnDefinition Width=""82""/></Grid.ColumnDefinitions>
-                      <TextBox x:Name=""TxtCustomVarKey"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" ToolTip=""Variablenname (z. B. REWARDMENU_custom)""/>
+                      <TextBox x:Name=""TxtCustomVarKey"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" ToolTip=""Variablenname (z. B. sbot_rewardmenu_custom)""/>
                       <ComboBox x:Name=""CmbCustomVarType"" Grid.Column=""2"" Style=""{StaticResource DarkComboBox}""/>
                     </Grid>
                     <Grid>
