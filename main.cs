@@ -1699,11 +1699,11 @@ public class CPHInline
             string pcTokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, PluginsRootFolderName, "sbot_plugin_center", PluginDataFolderName, GitHubTokenFileName);
             if (File.Exists(pcTokenPath))
             {
-                string raw = StripControlChars(File.ReadAllText(pcTokenPath, Encoding.UTF8)).Trim();
+                string raw = SanitizeLogText(File.ReadAllText(pcTokenPath, Encoding.UTF8)).Trim();
                 if (raw.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
                 {
                     if (TryUnprotectSecretDpapi(raw, out string dec) && !string.IsNullOrWhiteSpace(dec))
-                        return StripControlChars(dec).Trim();
+                        return SanitizeLogText(dec).Trim();
                 }
                 else if (!string.IsNullOrWhiteSpace(raw))
                 {
