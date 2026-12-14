@@ -1,0 +1,66 @@
+name: Build & Verify sbot_rewardmenu
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  test-and-verify:
+    name: Build & Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    steps:
+      - name: Checkout repository (SHA-1 & SHA-256 compatible)
+        shell: bash
+        run: |
+          git -c core.autocrlf=false clone --depth=1 --branch "${{ github.head_ref || github.ref_name }}" "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Verify SBAE Exports & SHA256SUMS
+        shell: bash
+        run: |
+          python - <<'PY'
+          import base64, gzip, hashlib, json, os
+
+          main_bytes = open("main.cs", "rb").read().replace(b"\r\n", b"\n")
+          sums = {}
+          for line in open("SHA256SUMS", "r", encoding="utf-8"):
+              parts = line.strip().split()
+              if len(parts) == 2:
+                  sums[parts[1]] = parts[0].lower()
+
+          for fname in ("import.sb", "update.sb"):
+              assert os.path.exists(fname), f"Missing {fname}"
+              raw_text = open(fname, "rb").read()
+              actual_sha = hashlib.sha256(raw_text).hexdigest().lower()
+              assert fname in sums, f"{fname} missing in SHA256SUMS"
+              assert actual_sha == sums[fname], f"{fname} SHA256 mismatch: {actual_sha} != {sums[fname]}"
+              b64 = raw_text.decode("utf-8").strip()
+              assert b64.startswith("U0JBRR+LCAAAAAAA"), f"{fname} invalid SBAE header"
+              blob = base64.b64decode(b64)
+              assert blob[:4] == b"SBAE"
+              obj = json.loads(gzip.decompress(blob[4:]).decode("utf-8"))
+              # Find byteCode in actions
+              found = False
+              for a in obj.get("data", {}).get("actions", []):
+                  for sa in a.get("subActions", []):
+                      if "byteCode" in sa and sa["byteCode"]:
+                          bc = base64.b64decode(sa["byteCode"]).replace(b"\r\n", b"\n")
+                          assert bc == main_bytes, f"{fname} byteCode != main.cs"
+                          found = True
+              assert found, f"{fname} has no byteCode subAction"
+              print(f"[PASS] {fname} verified (SBAE, byteCode, SHA256SUMS)")
+          PY
