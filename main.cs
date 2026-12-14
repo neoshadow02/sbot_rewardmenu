@@ -1626,6 +1626,17 @@ public class CPHInline
         }
     }
 
+    private static string StripSecretControlChars(string input)
+    {
+        if (string.IsNullOrEmpty(input)) return "";
+        var sb = new StringBuilder(input.Length);
+        for (int i = 0; i < input.Length; i++)
+        {
+            if (!char.IsControl(input[i])) sb.Append(input[i]);
+        }
+        return sb.ToString();
+    }
+
     protected string ReadSecretFile(string fileName)
     {
         try
@@ -1634,11 +1645,11 @@ public class CPHInline
             if (string.IsNullOrEmpty(safeName)) return "";
             string path = Path.Combine(GetDataDirectory(), safeName);
             if (!File.Exists(path)) return "";
-            string raw = SanitizeLogText(File.ReadAllText(path, Encoding.UTF8)).Trim();
+            string raw = StripSecretControlChars(File.ReadAllText(path, Encoding.UTF8)).Trim();
             if (raw.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
             {
                 return TryUnprotectSecretDpapi(raw, out string decrypted)
-                    ? SanitizeLogText(decrypted).Trim()
+                    ? StripSecretControlChars(decrypted).Trim()
                     : "";
             }
             if (!string.IsNullOrEmpty(raw))
@@ -1699,11 +1710,11 @@ public class CPHInline
             string pcTokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, PluginsRootFolderName, "sbot_plugin_center", PluginDataFolderName, GitHubTokenFileName);
             if (File.Exists(pcTokenPath))
             {
-                string raw = SanitizeLogText(File.ReadAllText(pcTokenPath, Encoding.UTF8)).Trim();
+                string raw = StripSecretControlChars(File.ReadAllText(pcTokenPath, Encoding.UTF8)).Trim();
                 if (raw.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
                 {
                     if (TryUnprotectSecretDpapi(raw, out string dec) && !string.IsNullOrWhiteSpace(dec))
-                        return SanitizeLogText(dec).Trim();
+                        return StripSecretControlChars(dec).Trim();
                 }
                 else if (!string.IsNullOrWhiteSpace(raw))
                 {
