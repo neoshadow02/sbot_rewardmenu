@@ -380,7 +380,7 @@ public class CPHInline
                 if (sub != null && !string.IsNullOrEmpty(sub.EntryRewardTitle) &&
                     RewardTitlesMatch(rewardTitle, sub.EntryRewardTitle))
                 {
-                    LogDebug($"Matched Submenu '{sub.Id}' ('{sub.Name}') via reward '{rewardTitle}'.");
+                    LogDebug($"Matched Submenu '{sub.Id}' ('{sub.DisplayName}') via reward '{rewardTitle}'.");
                     ApplyMenuTransition(s, sub.Id, dryRun: false, out MenuEvaluationResult eval);
                     TryRefundCurrentRedemptionIfConfigured(s);
 
@@ -422,7 +422,7 @@ public class CPHInline
             }
 
             ApplyMenuTransition(s, menuId, dryRun: false, out MenuEvaluationResult eval);
-            LogDebug($"OpenMenuById transitioned to '{eval.TargetMenuName}' (enabled={eval.EnabledCount}, disabled={eval.DisabledCount}).");
+            LogDebug($"OpenMenuById transitioned to '{eval.TargetMenuName}' (enabled={(eval.ToEnable != null ? eval.ToEnable.Count : 0)}, disabled={(eval.ToDisable != null ? eval.ToDisable.Count : 0)}).");
             if (s.NotifyChatOnSwitch)
             {
                 string key = string.IsNullOrEmpty(menuId) ? "rmMsgReturnedMain" : "rmMsgMenuOpened";
