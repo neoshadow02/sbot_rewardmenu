@@ -26,7 +26,7 @@ public class CPHInline
     // PROJECT & UPDATE CONSTANTS
     // =========================================================================
     private const string ScriptVersion = "1.0.0";
-    private const string DefaultUpdateChannel = "stable";
+    private const string DefaultUpdateChannel = "dev";
     private const string GitHubRepoOwner = "neoshadow02";
     private const string GitHubRepoName = "sbot_rewardmenu";
     private const string GitHubRepoUrl = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName;
@@ -67,17 +67,18 @@ public class CPHInline
     private const int MaxImportDecompressedBytes = 4 * 1024 * 1024;
 
     // Global variable keys
-    private const string VarActiveMenuId = "REWARDMENU_active_menu";
-    private const string VarLastSwitchIso = "REWARDMENU_last_switch_iso";
-    private const string VarLanguage = "REWARDMENU_language";
-    private const string VarScriptVersion = "REWARDMENU_script_version";
-    private const string VarUpdateChannel = "REWARDMENU_update_channel";
-    private const string VarInstalledDevSha = "REWARDMENU_installed_dev_sha";
-    private const string VarLatestDevSha = "REWARDMENU_latest_dev_sha";
-    private const string VarLatestVersion = "REWARDMENU_latest_version";
-    private const string VarUpdateAvailable = "REWARDMENU_update_available";
-    private const string VarLastUpdateCheckIso = "REWARDMENU_last_update_check_iso";
-    private const string VarLastManualUpdateIso = "REWARDMENU_last_manual_update_iso";
+    private const string GlobalPrefix = "sbot_rewardmenu_";
+    private const string VarActiveMenuId = GlobalPrefix + "active_menu";
+    private const string VarLastSwitchIso = GlobalPrefix + "last_switch_iso";
+    private const string VarLanguage = GlobalPrefix + "language";
+    private const string VarScriptVersion = GlobalPrefix + "script_version";
+    private const string VarUpdateChannel = GlobalPrefix + "update_channel";
+    private const string VarInstalledDevSha = GlobalPrefix + "installed_dev_sha";
+    private const string VarLatestDevSha = GlobalPrefix + "latest_dev_sha";
+    private const string VarLatestVersion = GlobalPrefix + "latest_version";
+    private const string VarUpdateAvailable = GlobalPrefix + "update_available";
+    private const string VarLastUpdateCheckIso = GlobalPrefix + "last_update_check_iso";
+    private const string VarLastManualUpdateIso = GlobalPrefix + "last_manual_update_iso";
 
     // Thread-safety locks & runtime state
     private static readonly object StateLock = new object();
@@ -379,7 +380,7 @@ public class CPHInline
                 if (sub != null && !string.IsNullOrEmpty(sub.EntryRewardTitle) &&
                     RewardTitlesMatch(rewardTitle, sub.EntryRewardTitle))
                 {
-                    LogDebug($"Matched Submenu '{sub.Id}' ('{sub.Name}') via reward '{rewardTitle}'.");
+                    LogDebug($"Matched Submenu '{sub.Id}' ('{sub.DisplayName}') via reward '{rewardTitle}'.");
                     ApplyMenuTransition(s, sub.Id, dryRun: false, out MenuEvaluationResult eval);
                     TryRefundCurrentRedemptionIfConfigured(s);
 
@@ -421,7 +422,7 @@ public class CPHInline
             }
 
             ApplyMenuTransition(s, menuId, dryRun: false, out MenuEvaluationResult eval);
-            LogDebug($"OpenMenuById transitioned to '{eval.TargetMenuName}' (enabled={eval.EnabledCount}, disabled={eval.DisabledCount}).");
+            LogDebug($"OpenMenuById transitioned to '{eval.TargetMenuName}' (enabled={(eval.ToEnable != null ? eval.ToEnable.Count : 0)}, disabled={(eval.ToDisable != null ? eval.ToDisable.Count : 0)}).");
             if (s.NotifyChatOnSwitch)
             {
                 string key = string.IsNullOrEmpty(menuId) ? "rmMsgReturnedMain" : "rmMsgMenuOpened";
@@ -1209,6 +1210,8 @@ public class CPHInline
                 if (htmlUrl == GitHubReleasesFallbackUrl) htmlUrl = GitHubDevBranchUrl;
 
                 string installedSha = GetGlobalStringRaw(VarInstalledDevSha).Trim().ToLowerInvariant();
+                if (installedSha.StartsWith("dev-", StringComparison.Ordinal)) installedSha = installedSha.Substring(4).Trim();
+                installedSha = ResolveInstalledDevShaWithFolderFallback(installedSha);
                 bool isDevBuild = ScriptVersion.IndexOf("-dev", StringComparison.OrdinalIgnoreCase) >= 0;
                 bool avail = !isDevBuild || !string.Equals(installedSha, shortSha, StringComparison.OrdinalIgnoreCase);
 
@@ -1335,7 +1338,17 @@ public class CPHInline
             bool copied = TryCopyToClipboard(content);
 
             if (check.Channel == "dev" && !string.IsNullOrEmpty(check.RemoteSha))
-                CPH.SetGlobalVar(VarInstalledDevSha, check.RemoteSha, true);
+            {
+                string shortDlSha = check.RemoteSha.Trim().ToLowerInvariant();
+                if (shortDlSha.Length > 7) shortDlSha = shortDlSha.Substring(0, 7);
+                CPH.SetGlobalVar(VarInstalledDevSha, shortDlSha, true);
+            }
+            else if (check.Channel == "stable")
+            {
+                CPH.SetGlobalVar(VarInstalledDevSha, "", true);
+            }
+            CPH.SetGlobalVar(VarUpdateAvailable, "false", true);
+            CPH.SetGlobalVar(VarUpdateChannel, check.Channel, true);
 
             dl.Success = true;
             dl.CopiedToClipboard = copied;
@@ -1625,6 +1638,17 @@ public class CPHInline
         }
     }
 
+    private static string StripSecretControlChars(string input)
+    {
+        if (string.IsNullOrEmpty(input)) return "";
+        var sb = new StringBuilder(input.Length);
+        for (int i = 0; i < input.Length; i++)
+        {
+            if (!char.IsControl(input[i])) sb.Append(input[i]);
+        }
+        return sb.ToString();
+    }
+
     protected string ReadSecretFile(string fileName)
     {
         try
@@ -1633,11 +1657,11 @@ public class CPHInline
             if (string.IsNullOrEmpty(safeName)) return "";
             string path = Path.Combine(GetDataDirectory(), safeName);
             if (!File.Exists(path)) return "";
-            string raw = SanitizeLogText(File.ReadAllText(path, Encoding.UTF8)).Trim();
+            string raw = StripSecretControlChars(File.ReadAllText(path, Encoding.UTF8)).Trim();
             if (raw.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
             {
                 return TryUnprotectSecretDpapi(raw, out string decrypted)
-                    ? SanitizeLogText(decrypted).Trim()
+                    ? StripSecretControlChars(decrypted).Trim()
                     : "";
             }
             if (!string.IsNullOrEmpty(raw))
@@ -1695,6 +1719,20 @@ public class CPHInline
             if (!string.IsNullOrWhiteSpace(fileTok)) return fileTok;
             string envTok = Environment.GetEnvironmentVariable(GitHubTokenEnvVar);
             if (!string.IsNullOrWhiteSpace(envTok)) return SanitizeLogText(envTok).Trim();
+            string pcTokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, PluginsRootFolderName, "sbot_plugin_center", PluginDataFolderName, GitHubTokenFileName);
+            if (File.Exists(pcTokenPath))
+            {
+                string raw = StripSecretControlChars(File.ReadAllText(pcTokenPath, Encoding.UTF8)).Trim();
+                if (raw.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
+                {
+                    if (TryUnprotectSecretDpapi(raw, out string dec) && !string.IsNullOrWhiteSpace(dec))
+                        return StripSecretControlChars(dec).Trim();
+                }
+                else if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    return raw;
+                }
+            }
         }
         catch { }
         return "";
@@ -1704,44 +1742,60 @@ public class CPHInline
     {
         try
         {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri parsedUri) ||
-                !string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(parsedUri.Host, expectedHost, StringComparison.OrdinalIgnoreCase))
-                return null;
-
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            var req = (HttpWebRequest)WebRequest.Create(parsedUri);
-            req.Method = "GET";
-            req.Timeout = timeoutMs;
-            req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = GitHubRepoName + "/" + ScriptVersion;
-            req.Accept = acceptHeader;
-
-            string token = GetOptionalGitHubToken();
-            if (!string.IsNullOrEmpty(token))
-                req.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
-
-            using (var resp = (HttpWebResponse)req.GetResponse())
+            string currentUrl = url;
+            bool stripAuth = false;
+            for (int hop = 0; hop <= 3; hop++)
             {
-                Uri finalUri = resp.ResponseUri;
-                if (finalUri == null || !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                if (!Uri.TryCreate(currentUrl, UriKind.Absolute, out Uri parsedUri) ||
+                    !string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                     return null;
-                using (var stream = resp.GetResponseStream())
-                using (var ms = new MemoryStream())
+                bool hostOk = string.Equals(parsedUri.Host, expectedHost, StringComparison.OrdinalIgnoreCase) ||
+                              parsedUri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+                if (!hostOk) return null;
+
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                var req = (HttpWebRequest)WebRequest.Create(parsedUri);
+                req.Method = "GET";
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.AllowAutoRedirect = false;
+                req.UserAgent = GitHubRepoName + "/" + ScriptVersion;
+                req.Accept = acceptHeader;
+                req.Headers["X-GitHub-Api-Version"] = "2022-11-28";
+
+                string token = stripAuth ? "" : GetOptionalGitHubToken();
+                if (!string.IsNullOrEmpty(token))
+                    req.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
+
+                using (var resp = (HttpWebResponse)req.GetResponse())
                 {
-                    if (stream == null) return null;
-                    byte[] buf = new byte[8192];
-                    int read;
-                    int total = 0;
-                    while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                    int code = (int)resp.StatusCode;
+                    if (code >= 300 && code < 400)
                     {
-                        total += read;
-                        if (total > maxBytes) throw new InvalidOperationException("HTTP response exceeded max bytes.");
-                        ms.Write(buf, 0, read);
+                        string loc = resp.Headers["Location"];
+                        if (string.IsNullOrWhiteSpace(loc)) return null;
+                        currentUrl = new Uri(parsedUri, loc).AbsoluteUri;
+                        stripAuth = true;
+                        continue;
                     }
-                    return ms.ToArray();
+                    using (var stream = resp.GetResponseStream())
+                    using (var ms = new MemoryStream())
+                    {
+                        if (stream == null) return null;
+                        byte[] buf = new byte[8192];
+                        int read;
+                        int total = 0;
+                        while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            total += read;
+                            if (total > maxBytes) throw new InvalidOperationException("HTTP response exceeded max bytes.");
+                            ms.Write(buf, 0, read);
+                        }
+                        return ms.ToArray();
+                    }
                 }
             }
+            return null;
         }
         catch (WebException wex)
         {
@@ -2886,7 +2940,7 @@ public class CPHInline
                     <TextBlock Text=""➕ Freie Global-Variable setzen"" FontWeight=""Bold"" FontSize=""11.5"" Foreground=""#C4C4DC"" Margin=""0,0,0,6""/>
                     <Grid Margin=""0,0,0,6"">
                       <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""6""/><ColumnDefinition Width=""82""/></Grid.ColumnDefinitions>
-                      <TextBox x:Name=""TxtCustomVarKey"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" ToolTip=""Variablenname (z. B. REWARDMENU_custom)""/>
+                      <TextBox x:Name=""TxtCustomVarKey"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" ToolTip=""Variablenname (z. B. sbot_rewardmenu_custom)""/>
                       <ComboBox x:Name=""CmbCustomVarType"" Grid.Column=""2"" Style=""{StaticResource DarkComboBox}""/>
                     </Grid>
                     <Grid>
@@ -4307,7 +4361,7 @@ public class CPHInline
                                 string _uRemSha = _uRemClean.StartsWith("dev-", StringComparison.OrdinalIgnoreCase) ? _uRemClean.Substring(4).Trim() : ((_uRemClean.LastIndexOf('(') >= 0 && _uRemClean.LastIndexOf(')') > _uRemClean.LastIndexOf('(') + 1) ? _uRemClean.Substring(_uRemClean.LastIndexOf('(') + 1, _uRemClean.LastIndexOf(')') - _uRemClean.LastIndexOf('(') - 1).Trim() : _uRemClean); if (_uRemSha.Length > 7) _uRemSha = _uRemSha.Substring(0, 7);
                                 string _uLocSha = "";
                                 try { _uLocSha = (CPH.GetGlobalVar<string>(VarInstalledDevSha, true) ?? "").Trim(); } catch { }
-                                string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
+                                _uLocSha = ResolveInstalledDevShaWithFolderFallback(_uLocSha); string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
                                 txtUpdBannerVer.Text = "v" + ScriptVersion + " • Commit " + _uLocShort + " (DEV)";
                                 txtUpdBannerRemote.Text = "Remote-Version: v" + ScriptVersion + " • Commit " + _uRemSha + " (DEV)";
                             }
@@ -4684,5 +4738,33 @@ public class CPHInline
         };
 
         return win;
+    }
+
+    private string ResolveInstalledDevShaWithFolderFallback(string rawSha)
+    {
+        string s = (rawSha ?? "").Trim().ToLowerInvariant();
+        if (s.StartsWith("dev-", StringComparison.Ordinal)) s = s.Substring(4).Trim();
+        if (string.IsNullOrEmpty(s))
+        {
+            try
+            {
+                string updDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "plugins", GitHubRepoName, "updates");
+                if (Directory.Exists(updDir))
+                {
+                    string latestDir = null;
+                    DateTime latestWt = DateTime.MinValue;
+                    string[] dirs = Directory.GetDirectories(updDir, "dev-*");
+                    for (int di = 0; di < dirs.Length; di++)
+                    {
+                        DateTime wt = Directory.GetLastWriteTimeUtc(dirs[di]);
+                        if (wt > latestWt) { latestWt = wt; latestDir = Path.GetFileName(dirs[di]); }
+                    }
+                    if (!string.IsNullOrEmpty(latestDir) && latestDir.Length > 4)
+                        s = latestDir.Substring(4).Trim().ToLowerInvariant();
+                }
+            }
+            catch { }
+        }
+        return s.Length > 7 ? s.Substring(0, 7) : s;
     }
 }

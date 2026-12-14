@@ -24,3 +24,12 @@ sounds/
 settings.json
 
 *_jwt.txt
+
+# Standard sbot_* ignores (secrets, runtime, build & OS artifacts)
+*_auth.txt
+*_api_key.txt
+.vs/
+*.user
+*.suo
+__pycache__/
+*.pyc
