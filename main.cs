@@ -1211,7 +1211,7 @@ public class CPHInline
 
                 string installedSha = GetGlobalStringRaw(VarInstalledDevSha).Trim().ToLowerInvariant();
                 if (installedSha.StartsWith("dev-", StringComparison.Ordinal)) installedSha = installedSha.Substring(4).Trim();
-                if (installedSha.Length > 7) installedSha = installedSha.Substring(0, 7);
+                installedSha = ResolveInstalledDevShaWithFolderFallback(installedSha);
                 bool isDevBuild = ScriptVersion.IndexOf("-dev", StringComparison.OrdinalIgnoreCase) >= 0;
                 bool avail = !isDevBuild || !string.Equals(installedSha, shortSha, StringComparison.OrdinalIgnoreCase);
 
@@ -4361,7 +4361,7 @@ public class CPHInline
                                 string _uRemSha = _uRemClean.StartsWith("dev-", StringComparison.OrdinalIgnoreCase) ? _uRemClean.Substring(4).Trim() : ((_uRemClean.LastIndexOf('(') >= 0 && _uRemClean.LastIndexOf(')') > _uRemClean.LastIndexOf('(') + 1) ? _uRemClean.Substring(_uRemClean.LastIndexOf('(') + 1, _uRemClean.LastIndexOf(')') - _uRemClean.LastIndexOf('(') - 1).Trim() : _uRemClean); if (_uRemSha.Length > 7) _uRemSha = _uRemSha.Substring(0, 7);
                                 string _uLocSha = "";
                                 try { _uLocSha = (CPH.GetGlobalVar<string>(VarInstalledDevSha, true) ?? "").Trim(); } catch { }
-                                string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
+                                _uLocSha = ResolveInstalledDevShaWithFolderFallback(_uLocSha); string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
                                 txtUpdBannerVer.Text = "v" + ScriptVersion + " • Commit " + _uLocShort + " (DEV)";
                                 txtUpdBannerRemote.Text = "Remote-Version: v" + ScriptVersion + " • Commit " + _uRemSha + " (DEV)";
                             }
@@ -4738,5 +4738,33 @@ public class CPHInline
         };
 
         return win;
+    }
+
+    private string ResolveInstalledDevShaWithFolderFallback(string rawSha)
+    {
+        string s = (rawSha ?? "").Trim().ToLowerInvariant();
+        if (s.StartsWith("dev-", StringComparison.Ordinal)) s = s.Substring(4).Trim();
+        if (string.IsNullOrEmpty(s))
+        {
+            try
+            {
+                string updDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "plugins", GitHubRepoName, "updates");
+                if (Directory.Exists(updDir))
+                {
+                    string latestDir = null;
+                    DateTime latestWt = DateTime.MinValue;
+                    string[] dirs = Directory.GetDirectories(updDir, "dev-*");
+                    for (int di = 0; di < dirs.Length; di++)
+                    {
+                        DateTime wt = Directory.GetLastWriteTimeUtc(dirs[di]);
+                        if (wt > latestWt) { latestWt = wt; latestDir = Path.GetFileName(dirs[di]); }
+                    }
+                    if (!string.IsNullOrEmpty(latestDir) && latestDir.Length > 4)
+                        s = latestDir.Substring(4).Trim().ToLowerInvariant();
+                }
+            }
+            catch { }
+        }
+        return s.Length > 7 ? s.Substring(0, 7) : s;
     }
 }
