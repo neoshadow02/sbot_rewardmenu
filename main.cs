@@ -1210,6 +1210,8 @@ public class CPHInline
                 if (htmlUrl == GitHubReleasesFallbackUrl) htmlUrl = GitHubDevBranchUrl;
 
                 string installedSha = GetGlobalStringRaw(VarInstalledDevSha).Trim().ToLowerInvariant();
+                if (installedSha.StartsWith("dev-", StringComparison.Ordinal)) installedSha = installedSha.Substring(4).Trim();
+                if (installedSha.Length > 7) installedSha = installedSha.Substring(0, 7);
                 bool isDevBuild = ScriptVersion.IndexOf("-dev", StringComparison.OrdinalIgnoreCase) >= 0;
                 bool avail = !isDevBuild || !string.Equals(installedSha, shortSha, StringComparison.OrdinalIgnoreCase);
 
@@ -1336,7 +1338,17 @@ public class CPHInline
             bool copied = TryCopyToClipboard(content);
 
             if (check.Channel == "dev" && !string.IsNullOrEmpty(check.RemoteSha))
-                CPH.SetGlobalVar(VarInstalledDevSha, check.RemoteSha, true);
+            {
+                string shortDlSha = check.RemoteSha.Trim().ToLowerInvariant();
+                if (shortDlSha.Length > 7) shortDlSha = shortDlSha.Substring(0, 7);
+                CPH.SetGlobalVar(VarInstalledDevSha, shortDlSha, true);
+            }
+            else if (check.Channel == "stable")
+            {
+                CPH.SetGlobalVar(VarInstalledDevSha, "", true);
+            }
+            CPH.SetGlobalVar(VarUpdateAvailable, "false", true);
+            CPH.SetGlobalVar(VarUpdateChannel, check.Channel, true);
 
             dl.Success = true;
             dl.CopiedToClipboard = copied;
