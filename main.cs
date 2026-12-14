@@ -1212,8 +1212,7 @@ public class CPHInline
                 string installedSha = GetGlobalStringRaw(VarInstalledDevSha).Trim().ToLowerInvariant();
                 if (installedSha.StartsWith("dev-", StringComparison.Ordinal)) installedSha = installedSha.Substring(4).Trim();
                 installedSha = ResolveInstalledDevShaWithFolderFallback(installedSha);
-                bool isDevBuild = ScriptVersion.IndexOf("-dev", StringComparison.OrdinalIgnoreCase) >= 0;
-                bool avail = !isDevBuild || !string.Equals(installedSha, shortSha, StringComparison.OrdinalIgnoreCase);
+                bool avail = string.IsNullOrEmpty(installedSha) || !installedSha.StartsWith(shortSha, StringComparison.OrdinalIgnoreCase);
 
                 CPH.SetGlobalVar(VarLatestDevSha, shortSha, true);
                 CPH.SetGlobalVar(VarLatestVersion, "dev-" + shortSha, true);
