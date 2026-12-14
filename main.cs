@@ -1696,6 +1696,20 @@ public class CPHInline
             if (!string.IsNullOrWhiteSpace(fileTok)) return fileTok;
             string envTok = Environment.GetEnvironmentVariable(GitHubTokenEnvVar);
             if (!string.IsNullOrWhiteSpace(envTok)) return SanitizeLogText(envTok).Trim();
+            string pcTokenPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, PluginsRootFolderName, "sbot_plugin_center", PluginDataFolderName, GitHubTokenFileName);
+            if (File.Exists(pcTokenPath))
+            {
+                string raw = StripControlChars(File.ReadAllText(pcTokenPath, Encoding.UTF8)).Trim();
+                if (raw.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
+                {
+                    if (TryUnprotectSecretDpapi(raw, out string dec) && !string.IsNullOrWhiteSpace(dec))
+                        return StripControlChars(dec).Trim();
+                }
+                else if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    return raw;
+                }
+            }
         }
         catch { }
         return "";
@@ -1705,44 +1719,60 @@ public class CPHInline
     {
         try
         {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri parsedUri) ||
-                !string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(parsedUri.Host, expectedHost, StringComparison.OrdinalIgnoreCase))
-                return null;
-
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            var req = (HttpWebRequest)WebRequest.Create(parsedUri);
-            req.Method = "GET";
-            req.Timeout = timeoutMs;
-            req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = GitHubRepoName + "/" + ScriptVersion;
-            req.Accept = acceptHeader;
-
-            string token = GetOptionalGitHubToken();
-            if (!string.IsNullOrEmpty(token))
-                req.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
-
-            using (var resp = (HttpWebResponse)req.GetResponse())
+            string currentUrl = url;
+            bool stripAuth = false;
+            for (int hop = 0; hop <= 3; hop++)
             {
-                Uri finalUri = resp.ResponseUri;
-                if (finalUri == null || !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                if (!Uri.TryCreate(currentUrl, UriKind.Absolute, out Uri parsedUri) ||
+                    !string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                     return null;
-                using (var stream = resp.GetResponseStream())
-                using (var ms = new MemoryStream())
+                bool hostOk = string.Equals(parsedUri.Host, expectedHost, StringComparison.OrdinalIgnoreCase) ||
+                              parsedUri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+                if (!hostOk) return null;
+
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                var req = (HttpWebRequest)WebRequest.Create(parsedUri);
+                req.Method = "GET";
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.AllowAutoRedirect = false;
+                req.UserAgent = GitHubRepoName + "/" + ScriptVersion;
+                req.Accept = acceptHeader;
+                req.Headers["X-GitHub-Api-Version"] = "2022-11-28";
+
+                string token = stripAuth ? "" : GetOptionalGitHubToken();
+                if (!string.IsNullOrEmpty(token))
+                    req.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
+
+                using (var resp = (HttpWebResponse)req.GetResponse())
                 {
-                    if (stream == null) return null;
-                    byte[] buf = new byte[8192];
-                    int read;
-                    int total = 0;
-                    while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                    int code = (int)resp.StatusCode;
+                    if (code >= 300 && code < 400)
                     {
-                        total += read;
-                        if (total > maxBytes) throw new InvalidOperationException("HTTP response exceeded max bytes.");
-                        ms.Write(buf, 0, read);
+                        string loc = resp.Headers["Location"];
+                        if (string.IsNullOrWhiteSpace(loc)) return null;
+                        currentUrl = new Uri(parsedUri, loc).AbsoluteUri;
+                        stripAuth = true;
+                        continue;
                     }
-                    return ms.ToArray();
+                    using (var stream = resp.GetResponseStream())
+                    using (var ms = new MemoryStream())
+                    {
+                        if (stream == null) return null;
+                        byte[] buf = new byte[8192];
+                        int read;
+                        int total = 0;
+                        while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            total += read;
+                            if (total > maxBytes) throw new InvalidOperationException("HTTP response exceeded max bytes.");
+                            ms.Write(buf, 0, read);
+                        }
+                        return ms.ToArray();
+                    }
                 }
             }
+            return null;
         }
         catch (WebException wex)
         {
