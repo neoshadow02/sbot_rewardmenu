@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <NoWarn>$(NoWarn);SYSLIB0014;CS0168;CS0219;CS0414;CS0649;CS1998</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <Compile Include="Tests.cs" />
+  </ItemGroup>
+  <Target Name="GenerateTestableMainCs" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <TestableMainCsPath>$(IntermediateOutputPath)TestableMain.g.cs</TestableMainCsPath>
+    </PropertyGroup>
+    <Exec Command="powershell -NoProfile -Command &quot;$s = [System.IO.File]::ReadAllText('../main.cs'); $i = $s.IndexOf('public class CPHInline'); $s = $s.Substring(0, $i) + 'public class CPHInline : MockCPHBase' + $s.Substring($i + 22); [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName('$(TestableMainCsPath)')) | Out-Null; [System.IO.File]::WriteAllText('$(TestableMainCsPath)', $s)&quot;" />
+    <ItemGroup>
+      <Compile Include="$(TestableMainCsPath)" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -785,7 +785,7 @@ public class CPHInline
         // Primary: Twitch always sorts by Cost ascending.
         // Secondary (same Cost): user-defined RewardOrder rank.
         // Tertiary: original stable index.
-        entries.Sort(delegate(Tuple<int, int, int, RewardSnapshot> a, Tuple<int, int, int, RewardSnapshot> b)
+        entries.Sort(delegate (Tuple<int, int, int, RewardSnapshot> a, Tuple<int, int, int, RewardSnapshot> b)
         {
             int c = a.Item1.CompareTo(b.Item1);
             if (c != 0) return c;
@@ -2709,8 +2709,8 @@ public class CPHInline
         </StackPanel>
         <StackPanel Grid.Column=""1"" Orientation=""Horizontal"">
           <Button x:Name=""BtnDefaults"" Content=""Standardwerte"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
-          <Button x:Name=""BtnCancel"" Content=""Abbrechen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
           <Button x:Name=""BtnSave"" Content=""💾 Speichern"" Style=""{StaticResource PrimaryButton}"" MinWidth=""125""/>
+          <Button x:Name=""BtnCancel"" Content=""Schließen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
         </StackPanel>
       </Grid>
     </Border>
@@ -3198,7 +3198,7 @@ public class CPHInline
         if (icon != null) win.Icon = icon;
         win.SourceInitialized += delegate { ApplyDarkTitleBar(new WindowInteropHelper(win).Handle); };
 
-        Func<byte, byte, byte, SolidColorBrush> brush = delegate(byte r, byte g, byte b) { return new SolidColorBrush(Color.FromRgb(r, g, b)); };
+        Func<byte, byte, byte, SolidColorBrush> brush = delegate (byte r, byte g, byte b) { return new SolidColorBrush(Color.FromRgb(r, g, b)); };
 
         var txtVerBadge = (TextBlock)win.FindName("TxtVerBadge");
         var bdChanBadge = (Border)win.FindName("BdChanBadge");
@@ -3221,7 +3221,7 @@ public class CPHInline
 
         Action onSimulatorTabSelected = null;
         Action onChangelogTabSelected = null;
-        Action<int> selectTab = delegate(int idx)
+        Action<int> selectTab = delegate (int idx)
         {
             for (int i = 0; i < tabPanels.Length; i++)
             {
@@ -3291,7 +3291,7 @@ public class CPHInline
         bool pluginVarBoolDraft = false;
         bool suppressPluginVarCatChange = false;
 
-        Func<byte, byte, byte, SolidColorBrush> tab1Brush = delegate(byte r, byte g, byte b)
+        Func<byte, byte, byte, SolidColorBrush> tab1Brush = delegate (byte r, byte g, byte b)
         {
             return new SolidColorBrush(Color.FromRgb(r, g, b));
         };
@@ -3322,7 +3322,7 @@ public class CPHInline
         };
         rebuildPluginVarCategories();
 
-        Action<bool> updatePluginVarBoolDraftUi = delegate(bool val)
+        Action<bool> updatePluginVarBoolDraftUi = delegate (bool val)
         {
             pluginVarBoolDraft = val;
             btnVarBoolTrue.Opacity = val ? 1.0 : 0.45;
@@ -3347,7 +3347,7 @@ public class CPHInline
             else txtVarStrVal.Text = curVal;
         };
 
-        Action<bool> refreshPluginVarsList = delegate(bool reloadDescriptors)
+        Action<bool> refreshPluginVarsList = delegate (bool reloadDescriptors)
         {
             if (reloadDescriptors)
             {
@@ -3382,7 +3382,7 @@ public class CPHInline
             loadSelectedPluginVarIntoEditor();
         };
 
-        Action<int> selectTab1Sub = delegate(int idx)
+        Action<int> selectTab1Sub = delegate (int idx)
         {
             for (int i = 0; i < tab1SubPanels.Length; i++)
             {
@@ -3403,7 +3403,7 @@ public class CPHInline
         btnVarReload.Click += delegate { refreshPluginVarsList(true); txtStatus.Text = "🔄 Alle Live-Variablen frisch aus Streamer.bot geladen."; };
         listPluginVars.SelectionChanged += delegate { loadSelectedPluginVarIntoEditor(); };
 
-        Action<long> stepPluginVarNum = delegate(long delta)
+        Action<long> stepPluginVarNum = delegate (long delta)
         {
             long cur;
             long.TryParse((txtVarIntVal.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out cur);
@@ -3477,7 +3477,7 @@ public class CPHInline
             }
         };
 
-        Action<string> applyChanBadge = delegate(string ch)
+        Action<string> applyChanBadge = delegate (string ch)
         {
             bool isDev = string.Equals(ch, "dev", StringComparison.OrdinalIgnoreCase);
             txtVerBadge.Text = "v" + ScriptVersion;
@@ -3709,7 +3709,7 @@ public class CPHInline
             txtStatus.Text = "Submenü '" + m.DisplayName + "' übernommen (zum Sichern auf 'Speichern' klicken).";
         };
 
-        Action<TextBox, string> appendCsvValue = delegate(TextBox tb, string val)
+        Action<TextBox, string> appendCsvValue = delegate (TextBox tb, string val)
         {
             if (string.IsNullOrWhiteSpace(val)) return;
             List<string> cur = SplitCsv(tb.Text);
@@ -3799,7 +3799,7 @@ public class CPHInline
         Action<MenuEvaluationResult, bool> drawSimulatorResult = null;
         Action<string> renderSimulator = null;
 
-        Action<string, List<RewardSnapshot>, int, int> moveRewardInOrder = delegate(string menuId, List<RewardSnapshot> currentVisible, int fromIdx, int toIdx)
+        Action<string, List<RewardSnapshot>, int, int> moveRewardInOrder = delegate (string menuId, List<RewardSnapshot> currentVisible, int fromIdx, int toIdx)
         {
             if (currentVisible == null || fromIdx < 0 || toIdx < 0 || fromIdx >= currentVisible.Count || toIdx >= currentVisible.Count) return;
             if (currentVisible[fromIdx].Cost != currentVisible[toIdx].Cost)
@@ -3824,7 +3824,7 @@ public class CPHInline
             drawSimulatorResult(preview, false);
         };
 
-        drawSimulatorResult = delegate(MenuEvaluationResult eval, bool liveMode)
+        drawSimulatorResult = delegate (MenuEvaluationResult eval, bool liveMode)
         {
             simCurrentMenuId = eval.TargetMenuId;
             txtSimBreadcrumb.Text = eval.TargetMenuName;
@@ -3876,15 +3876,21 @@ public class CPHInline
                 var btnLeft = new Button
                 {
                     Content = "◀",
-                    Width = 22, Height = 20, Padding = new Thickness(0), Margin = new Thickness(0, 0, 3, 0),
-                    FontSize = 10, Background = brush(38, 38, 52), Foreground = brush(220, 220, 238),
-                    BorderBrush = brush(66, 66, 86), BorderThickness = new Thickness(1),
+                    Width = 22,
+                    Height = 20,
+                    Padding = new Thickness(0),
+                    Margin = new Thickness(0, 0, 3, 0),
+                    FontSize = 10,
+                    Background = brush(38, 38, 52),
+                    Foreground = brush(220, 220, 238),
+                    BorderBrush = brush(66, 66, 86),
+                    BorderThickness = new Thickness(1),
                     IsEnabled = canMoveLeft,
                     ToolTip = canMoveLeft
                         ? "Nach links / früher aktivieren (gleiche Kosten: " + r.Cost + " Pkt.)"
                         : "Twitch sortiert immer zuerst nach Preis — Verschieben nur innerhalb gleicher Kosten (" + r.Cost + " Pkt.) möglich"
                 };
-                btnLeft.Click += delegate(object sObj, RoutedEventArgs eArgs)
+                btnLeft.Click += delegate (object sObj, RoutedEventArgs eArgs)
                 {
                     eArgs.Handled = true;
                     moveRewardInOrder(eval.TargetMenuId, visibleSnapshot, idxCaptured, idxCaptured - 1);
@@ -3893,15 +3899,20 @@ public class CPHInline
                 var btnRight = new Button
                 {
                     Content = "▶",
-                    Width = 22, Height = 20, Padding = new Thickness(0),
-                    FontSize = 10, Background = brush(38, 38, 52), Foreground = brush(220, 220, 238),
-                    BorderBrush = brush(66, 66, 86), BorderThickness = new Thickness(1),
+                    Width = 22,
+                    Height = 20,
+                    Padding = new Thickness(0),
+                    FontSize = 10,
+                    Background = brush(38, 38, 52),
+                    Foreground = brush(220, 220, 238),
+                    BorderBrush = brush(66, 66, 86),
+                    BorderThickness = new Thickness(1),
                     IsEnabled = canMoveRight,
                     ToolTip = canMoveRight
                         ? "Nach rechts / später aktivieren (gleiche Kosten: " + r.Cost + " Pkt.)"
                         : "Twitch sortiert immer zuerst nach Preis — Verschieben nur innerhalb gleicher Kosten (" + r.Cost + " Pkt.) möglich"
                 };
-                btnRight.Click += delegate(object sObj, RoutedEventArgs eArgs)
+                btnRight.Click += delegate (object sObj, RoutedEventArgs eArgs)
                 {
                     eArgs.Handled = true;
                     moveRewardInOrder(eval.TargetMenuId, visibleSnapshot, idxCaptured, idxCaptured + 1);
@@ -4041,7 +4052,7 @@ public class CPHInline
             txtSimLog.Text = logSb.ToString().TrimEnd();
         };
 
-        Action<string, bool> runLiveSimulatorApply = delegate(string menuId, bool forceReorder)
+        Action<string, bool> runLiveSimulatorApply = delegate (string menuId, bool forceReorder)
         {
             if (simBusy) return;
             syncWorkingHeaderFields();
@@ -4064,7 +4075,7 @@ public class CPHInline
             });
         };
 
-        renderSimulator = delegate(string menuId)
+        renderSimulator = delegate (string menuId)
         {
             if (simBusy) return;
             syncWorkingHeaderFields();
@@ -4096,7 +4107,7 @@ public class CPHInline
             if (!simLoadedOnce) reloadLiveRewardsForSim();
             else renderSimulator(simCurrentMenuId);
         };
-        Action<bool> runRewardRenameBatch = delegate(bool stripOnly)
+        Action<bool> runRewardRenameBatch = delegate (bool stripOnly)
         {
             if (simBusy) return;
             syncWorkingHeaderFields();
@@ -4279,7 +4290,7 @@ public class CPHInline
             bdChanDev.BorderBrush = isDev ? brush(145, 70, 255) : brush(50, 50, 66);
         };
 
-        Action<string> styleUpdateBanner = delegate(string state)
+        Action<string> styleUpdateBanner = delegate (string state)
         {
             if (state == "ok")
             {
@@ -4307,7 +4318,7 @@ public class CPHInline
             }
         };
 
-        Action<string, bool> runAsyncUpdateCheck = delegate(string selChan, bool showFooterStatus)
+        Action<string, bool> runAsyncUpdateCheck = delegate (string selChan, bool showFooterStatus)
         {
             string ch = string.Equals(selChan, "stable", StringComparison.OrdinalIgnoreCase) ? "stable" : "dev";
             string chLabel = ch == "dev" ? "DEV" : "STABLE";
@@ -4584,7 +4595,7 @@ public class CPHInline
         var changelogCache = new Dictionary<string, List<ChangelogEntry>>(StringComparer.OrdinalIgnoreCase);
         bool changelogLoading = false;
 
-        Action<string, List<ChangelogEntry>, string> renderChangelog = delegate(string mode, List<ChangelogEntry> entries, string err)
+        Action<string, List<ChangelogEntry>, string> renderChangelog = delegate (string mode, List<ChangelogEntry> entries, string err)
         {
             pnlChangelogList.Children.Clear();
             string src = GitHubRepoOwner + "/" + GitHubRepoName + (mode == "dev" ? " (Branch: dev)" : " (Releases)");
@@ -4615,7 +4626,7 @@ public class CPHInline
                 pnlChangelogList.Children.Add(new Border { Background = brush(23, 23, 30), BorderBrush = brush(52, 52, 68), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 8), Child = cs });
             }
         };
-        Action<string, bool> loadChangelog = delegate(string mode, bool force)
+        Action<string, bool> loadChangelog = delegate (string mode, bool force)
         {
             currentLogMode = mode == "stable" ? "stable" : "dev";
             if (!force && changelogCache.TryGetValue(currentLogMode, out List<ChangelogEntry> cached)) { renderChangelog(currentLogMode, cached, ""); return; }
@@ -4650,7 +4661,7 @@ public class CPHInline
         };
 
         // Bind initial settings
-        Action<RewardMenuSettings> bindToUi = delegate(RewardMenuSettings s)
+        Action<RewardMenuSettings> bindToUi = delegate (RewardMenuSettings s)
         {
             isBindingUi = true;
             try
