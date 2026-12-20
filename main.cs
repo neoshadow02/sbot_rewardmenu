@@ -1864,10 +1864,8 @@ public class CPHInline
             string rawPayload = payloadText ?? "";
             string actualHash = computeHex(rawPayload);
             bool matched = string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase);
-            if (!matched && !rawPayload.EndsWith("
-", StringComparison.Ordinal))
-                matched = string.Equals(computeHex(rawPayload + "
-"), expectedHash, StringComparison.OrdinalIgnoreCase);
+            if (!matched && !rawPayload.EndsWith("\n", StringComparison.Ordinal))
+                matched = string.Equals(computeHex(rawPayload + "\n"), expectedHash, StringComparison.OrdinalIgnoreCase);
             if (!matched)
             {
                 string trimmedPayload = rawPayload.Trim();
