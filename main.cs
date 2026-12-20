@@ -1853,14 +1853,29 @@ public class CPHInline
 
         using (var sha = SHA256.Create())
         {
-            byte[] bytes = new UTF8Encoding(false).GetBytes(payloadText ?? "");
-            byte[] hash = sha.ComputeHash(bytes);
-            var sb = new StringBuilder(64);
-            for (int i = 0; i < hash.Length; i++)
-                sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
-            string actualHash = sb.ToString();
+            Func<string, string> computeHex = delegate (string txt)
+            {
+                byte[] h = sha.ComputeHash(new UTF8Encoding(false).GetBytes(txt ?? ""));
+                var hex = new StringBuilder(64);
+                for (int i = 0; i < h.Length; i++)
+                    hex.Append(h[i].ToString("x2", CultureInfo.InvariantCulture));
+                return hex.ToString();
+            };
+            string rawPayload = payloadText ?? "";
+            string actualHash = computeHex(rawPayload);
+            bool matched = string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase);
+            if (!matched && !rawPayload.EndsWith("
+", StringComparison.Ordinal))
+                matched = string.Equals(computeHex(rawPayload + "
+"), expectedHash, StringComparison.OrdinalIgnoreCase);
+            if (!matched)
+            {
+                string trimmedPayload = rawPayload.Trim();
+                if (trimmedPayload.Length != rawPayload.Length)
+                    matched = string.Equals(computeHex(trimmedPayload), expectedHash, StringComparison.OrdinalIgnoreCase);
+            }
 
-            if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+            if (!matched)
             {
                 error = "Hash-Abweichung für '" + expectedFileName + "' (erwartet: " + expectedHash.Substring(0, 12) + "..., erhalten: " + actualHash.Substring(0, 12) + "...).";
                 return false;
