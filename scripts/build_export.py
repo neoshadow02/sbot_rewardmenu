@@ -123,6 +123,8 @@ def main() -> int:
             print(f"[ERROR] Missing {path}", file=sys.stderr)
             return 1
         obj = decode_sb(path)
+        if version and isinstance(obj.get("meta"), dict):
+            obj["meta"]["version"] = version
         count = update_bytecode(obj, b64_code)
         if count == 0:
             print(f"[ERROR] No byteCode subAction found in {path.name}", file=sys.stderr)
