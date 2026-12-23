@@ -4887,25 +4887,41 @@ public class CPHInline
                 pnlChangelogList.Children.Add(new TextBlock { Text = err, Foreground = brush(255, 180, 180), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4) });
                 return;
             }
-            txtChangelogMeta.Text = "Quelle: " + src + "  •  " + entries.Count + " Einträge";
+            txtChangelogMeta.Text = "Quelle: " + src + "  •  " + entries.Count + " Einträge  •  Stand: " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
             for (int i = 0; i < entries.Count; i++)
             {
                 ChangelogEntry e = entries[i];
-                string eUrl = e.Url;
-                var hdr = new DockPanel { LastChildFill = true };
-                var ob = new Button { Content = "↗ GitHub", Background = brush(34, 34, 46), Foreground = brush(185, 185, 210), BorderBrush = brush(62, 62, 84), BorderThickness = new Thickness(1), Padding = new Thickness(8, 2, 8, 2), FontSize = 11 };
+                string eUrl = !string.IsNullOrWhiteSpace(e.Url) ? e.Url : GitHubRepoUrl;
+                string badgeText = string.IsNullOrWhiteSpace(e.Badge) ? (mode == "dev" ? "COMMIT" : "RELEASE") : e.Badge.Trim().ToUpperInvariant();
+                SolidColorBrush bBg = brush(34, 34, 46);
+                SolidColorBrush bBd = brush(78, 78, 102);
+                SolidColorBrush bFg = brush(210, 210, 228);
+                if (badgeText == "FIX") { bBg = brush(20, 50, 34); bBd = brush(34, 197, 94); bFg = brush(74, 222, 128); }
+                else if (badgeText == "FEAT" || badgeText == "RELEASE") { bBg = brush(46, 34, 72); bBd = brush(145, 70, 255); bFg = brush(196, 155, 255); }
+
+                var hdr = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 6) };
+                var ob = new Button { Content = "↗ GitHub", Style = (Style)win.FindResource("DarkButton"), Padding = new Thickness(10, 3, 10, 3), FontSize = 11.5 };
                 DockPanel.SetDock(ob, Dock.Right);
                 ob.Click += delegate { try { Process.Start(new ProcessStartInfo(eUrl) { UseShellExecute = true }); } catch { } };
                 hdr.Children.Add(ob);
+
                 var meta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                meta.Children.Add(new TextBlock { Text = "[" + e.Badge + "] " + e.RefCode + "  " + e.DateText, Foreground = brush(169, 112, 255), FontFamily = new FontFamily("Consolas"), FontSize = 11.5 });
+                var badge = new Border { Background = bBg, BorderBrush = bBd, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(7, 2, 7, 2), Margin = new Thickness(0, 0, 8, 0) };
+                badge.Child = new TextBlock { Text = badgeText, Foreground = bFg, FontSize = 10.5, FontWeight = FontWeights.Bold };
+                meta.Children.Add(badge);
+                if (!string.IsNullOrEmpty(e.RefCode))
+                    meta.Children.Add(new TextBlock { Text = e.RefCode, Foreground = brush(167, 139, 250), FontFamily = new FontFamily("Consolas"), FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+                if (!string.IsNullOrEmpty(e.DateText))
+                    meta.Children.Add(new TextBlock { Text = e.DateText, Foreground = brush(140, 140, 165), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
+                DockPanel.SetDock(meta, Dock.Left);
                 hdr.Children.Add(meta);
+
                 var cs = new StackPanel();
                 cs.Children.Add(hdr);
-                cs.Children.Add(new TextBlock { Text = e.Title, Foreground = brush(240, 240, 248), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0) });
+                cs.Children.Add(new TextBlock { Text = e.Title, Foreground = brush(240, 240, 248), FontSize = 12.5, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
                 if (!string.IsNullOrEmpty(e.Details))
                     cs.Children.Add(new TextBlock { Text = e.Details, Foreground = brush(165, 165, 188), FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
-                pnlChangelogList.Children.Add(new Border { Background = brush(23, 23, 30), BorderBrush = brush(52, 52, 68), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 8), Child = cs });
+                pnlChangelogList.Children.Add(new Border { Background = brush(23, 23, 30), BorderBrush = brush(52, 52, 68), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 8), Child = cs });
             }
         };
         Action<string, bool> loadChangelog = delegate (string mode, bool force)
